@@ -29,6 +29,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - name: Audit production dependencies (high and critical)
+        run: npm audit --omit=dev --audit-level=high
       - run: npm run lint -- --max-warnings 0
       - run: npm run typecheck
       - run: npm test

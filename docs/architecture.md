@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 6. Later phases extend this document.
+Status: updated for Phase 7. Later phases extend this document.
 
 ## Overview
 
@@ -189,6 +189,12 @@ React 19 + Vite + TypeScript (strict) + Tailwind v4, React Router. No UI or stat
 Model output is rendered through a small Markdown-subset parser into React elements; raw HTML
 is never injected (`dangerouslySetInnerHTML` is banned by lint). `vercel.json` provides the SPA
 fallback and security headers.
+
+## Quality and security (Phase 7)
+
+- Security model, threats, controls and tests: [security.md](security.md).
+- RAG evaluation dataset, metrics and CI gate: [evaluation.md](evaluation.md). Run it with `python -m app.evaluation`.
+- CI also uploads coverage and the evaluation report, and runs `pip-audit` and `npm audit`.
 
 ## Directory structure
 

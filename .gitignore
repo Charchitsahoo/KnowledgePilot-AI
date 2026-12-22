@@ -22,3 +22,8 @@ Thumbs.db
 .idea/
 .vscode/
 .claude/
+
+# Quality reports
+eval-report.json
+coverage.xml
+.coverage

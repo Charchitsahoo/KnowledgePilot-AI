@@ -20,6 +20,7 @@ from psycopg_pool import PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
+from starlette.types import ASGIApp
 
 from app.core.body_limit import STATE_FLAG as BODY_TOO_LARGE_FLAG
 from app.ingestion.errors import IngestionError
@@ -71,6 +72,10 @@ def error_response(
 class RequestContextMiddleware(BaseHTTPMiddleware):
     """Assigns a request id and adds baseline security headers."""
 
+    def __init__(self, app: ASGIApp, production: bool = False) -> None:
+        super().__init__(app)
+        self.production = production
+
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         incoming = request.headers.get("x-request-id", "")
         request.state.request_id = incoming if _REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex
@@ -80,6 +85,14 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Cache-Control", "no-store")
+        if self.production:
+            # JSON API only (docs are disabled in production), so nothing may load or frame it.
+            response.headers.setdefault(
+                "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+            )
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
         return response
 
 

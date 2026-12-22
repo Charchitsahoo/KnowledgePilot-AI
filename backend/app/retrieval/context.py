@@ -14,7 +14,7 @@ from app.ingestion.chunker import estimate_tokens
 from app.retrieval.search import Hit
 
 _TAG_RE = re.compile(
-    r"</?\s*(source|sources|system|instructions?|task|documents|evidence|previous_steps|question|conversation_history)\b[^>]*>",
+    r"<\s*/?\s*(source|sources|system|instructions?|task|documents|evidence|previous_steps|question|conversation_history)\b[^>]*>",
     re.IGNORECASE,
 )
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")

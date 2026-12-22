@@ -53,6 +53,9 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
     app.state.settings = settings
     app.state.pool = None
     app.state.auth_limiter = RateLimiter(settings.rate_limit_auth_per_minute, 60)
+    app.state.login_failures = RateLimiter(
+        settings.login_max_failures, settings.login_failure_window_s
+    )
     app.state.api_limiter = RateLimiter(settings.rate_limit_api_per_minute, 60)
     app.state.upload_limiter = RateLimiter(settings.rate_limit_upload_per_minute, 60)
     app.state.chat_limiter = RateLimiter(settings.rate_limit_chat_per_minute, 60)
@@ -83,7 +86,7 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
         expose_headers=["X-Request-ID", "Retry-After"],
         max_age=600,
     )
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RequestContextMiddleware, production=is_prod)
     install_error_handlers(app)
 
     app.include_router(health.router)

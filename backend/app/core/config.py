@@ -33,6 +33,9 @@ class Settings(BaseSettings):
 
     # Rate limiting (in-memory, per process; fixed to a single instance on free tier)
     rate_limit_auth_per_minute: int = Field(default=10, gt=0)
+    # Per-account brute-force guard (counts failed logins per email, from any IP).
+    login_max_failures: int = Field(default=10, gt=0)
+    login_failure_window_s: int = Field(default=900, gt=0)
     rate_limit_api_per_minute: int = Field(default=120, gt=0)
     rate_limit_upload_per_minute: int = Field(default=10, gt=0)
 
