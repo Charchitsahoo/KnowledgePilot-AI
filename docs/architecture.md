@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 3. Later phases extend this document.
+Status: updated for Phase 4. Later phases extend this document.
 
 ## Overview
 
@@ -79,8 +79,10 @@ database level as a second line of defence.
 | POST | `/api/v1/documents/{id}/reindex` | 2 | Bearer |
 | PUT | `/api/v1/documents/{id}/file` (new version) | 2 | Bearer |
 | POST | `/api/v1/documents/{id}/embed` (embed / resume) | 3 | Bearer |
-| POST | `/api/v1/search` | 4 | Bearer |
-| POST | `/api/v1/chat` | 4 | Bearer |
+| POST | `/api/v1/search` (hybrid / semantic / keyword, no LLM) | 4 | Bearer |
+| POST | `/api/v1/chat` (grounded answer + citations) | 4 | Bearer |
+| GET | `/api/v1/conversations`, `/conversations/{id}/messages` | 4 | Bearer |
+| DELETE | `/api/v1/conversations/{id}` | 4 | Bearer |
 | POST | `/api/v1/agent/run` | 5 | Bearer |
 
 Error envelope: `{"error": {"code", "message", "request_id"}}`.
@@ -136,6 +138,25 @@ cooperative deadline aborts long processing; no file is written to the server's 
   unchanged chunks cost no API calls.
 - `embed_query()` (RETRIEVAL_QUERY, cached) is ready for Phase 4 retrieval.
 
+## Retrieval & grounded generation (Phase 4)
+
+```
+question ─▶ query embedding (cached; on failure → keyword-only, flagged degraded)
+         ─▶ pgvector cosine search (HNSW, user-scoped)  ┐
+         ─▶ PostgreSQL FTS (OR of stemmed lexemes,      ├─▶ evidence gate ─▶ RRF fusion
+            ts_rank_cd, user-scoped)                    ┘
+         ─▶ rerank (RRF + query-term coverage + heading match) ─▶ MMR diversity
+         ─▶ context selection under MAX_CONTEXT_TOKENS ─▶ <source id="S#"> blocks (sanitised)
+         ─▶ Gemini generateContent, JSON schema {answer, citations, insufficient_evidence}
+         ─▶ citation validation + grounding score ─▶ persist conversation + messages
+```
+
+Hallucination control: no evidence → fixed "not found" answer with no model call; strict
+grounded system prompt; unknown `[S#]` markers removed; uncited answers flagged as unverified;
+low lexical grounding flagged. Prompt-injection defence: sources are delimited, delimiter-like
+text inside documents/questions is defanged, and the model is told source text is data.
+Per-user chat rate limit and daily generation quota (`usage_log`).
+
 ## Directory structure
 
 ```
@@ -148,7 +169,9 @@ backend/
     ingestion/  detect, preprocess, parsers/, chunker, pipeline   [Phase 2]
     gemini/     REST client                                    [Phase 3]
     embeddings/ embedding service                              [Phase 3]
-    retrieval/ generation/ agent/   (later phases)
+    retrieval/  search, fusion, context, pipeline              [Phase 4]
+    generation/ grounded answers                               [Phase 4]
+    agent/      (Phase 5)
   migrations/   NNNN_name.sql
   tests/
 frontend/       (Phase 6)

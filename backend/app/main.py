@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, documents, health
+from app.api.routes import auth, chat, documents, health
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.config import Settings, get_settings
 from app.core.errors import RequestContextMiddleware, install_error_handlers
@@ -55,6 +55,7 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
     app.state.auth_limiter = RateLimiter(settings.rate_limit_auth_per_minute, 60)
     app.state.api_limiter = RateLimiter(settings.rate_limit_api_per_minute, 60)
     app.state.upload_limiter = RateLimiter(settings.rate_limit_upload_per_minute, 60)
+    app.state.chat_limiter = RateLimiter(settings.rate_limit_chat_per_minute, 60)
     app.state.ingest_slots = threading.BoundedSemaphore(settings.max_concurrent_ingestions)
     app.state.gemini = (
         GeminiClient(
@@ -86,4 +87,5 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(documents.router)
+    app.include_router(chat.router)
     return app
