@@ -36,3 +36,15 @@ against a `pgvector/pgvector:pg16` service container — never against Neon.
 4. Deploy. Migrations run automatically at start-up; check `https://<service>.onrender.com/health`.
 
 The free instance sleeps after 15 minutes idle; the first request afterwards takes about a minute.
+
+## Frontend (React + Vite + TypeScript + Tailwind)
+
+```bash
+cd frontend
+cp .env.example .env.local   # set VITE_API_URL to your backend
+npm install
+npm run dev                  # http://localhost:5173
+```
+
+Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
+The backend's `CORS_ORIGINS` must include the frontend origin (e.g. `http://localhost:5173`).
