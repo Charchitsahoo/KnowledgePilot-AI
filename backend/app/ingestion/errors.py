@@ -19,7 +19,9 @@ class IngestionError(Exception):
 class UnsupportedFileTypeError(IngestionError):
     status_code = 415
     code = "unsupported_file_type"
-    default_message = "Unsupported file type. Allowed: PDF, DOCX, HTML, Markdown, TXT, CSV"
+    default_message = (
+        "Unsupported file type. Allowed: PDF, DOCX, HTML, Markdown, TXT, CSV, PNG, JPEG, WebP"
+    )
 
 
 class FileTooLargeError(IngestionError):
@@ -46,3 +48,15 @@ class LimitExceededError(IngestionError):
 class IngestionTimeoutError(IngestionError):
     code = "processing_timeout"
     default_message = "Processing took too long; try a smaller document"
+
+
+class OcrUnavailableError(IngestionError):
+    status_code = 503
+    code = "ocr_unavailable"
+    default_message = "Text recognition (OCR) is temporarily unavailable; retry later"
+
+
+class OcrLimitError(IngestionError):
+    status_code = 429
+    code = "ocr_limit_reached"
+    default_message = "Daily OCR limit reached; try again tomorrow"

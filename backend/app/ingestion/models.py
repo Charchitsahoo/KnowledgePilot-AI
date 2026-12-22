@@ -9,7 +9,7 @@ from typing import Any, Literal
 from app.ingestion.errors import IngestionTimeoutError
 
 BlockKind = Literal["heading", "paragraph", "list_item", "table", "code"]
-SourceFormat = Literal["pdf", "docx", "html", "markdown", "text", "csv"]
+SourceFormat = Literal["pdf", "docx", "html", "markdown", "text", "csv", "image"]
 
 BLOCK_KINDS: frozenset[str] = frozenset({"heading", "paragraph", "list_item", "table", "code"})
 
@@ -56,6 +56,7 @@ class ExtractedDocument:
     blocks: list[Block]
     metadata: dict[str, Any] = field(default_factory=dict)  # title, author, created, ...
     page_count: int | None = None
+    scanned_pages: int = 0  # PDF pages with (almost) no text layer: OCR candidates
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,12 @@ class Deadline:
 
     def __init__(self, seconds: float, clock: Any = time.monotonic) -> None:
         self._clock = clock
+        self._seconds = seconds
         self._expires = clock() + seconds
+
+    def restart(self) -> None:
+        """Fresh budget for local work after a slow remote step (OCR has its own timeout)."""
+        self._expires = self._clock() + self._seconds
 
     def check(self) -> None:
         if self._clock() > self._expires:

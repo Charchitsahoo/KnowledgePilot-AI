@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import math
@@ -290,6 +291,7 @@ class GeminiClient:
         max_output_tokens: int = 2048,
         thinking_budget: int | None = 0,
         deadline: float | None = None,
+        attachments: list[tuple[str, bytes]] | None = None,
     ) -> tuple[dict[str, Any], int]:
         """Structured (JSON-schema) generation. Returns (parsed object, total tokens).
 
@@ -311,6 +313,7 @@ class GeminiClient:
                     max_output_tokens,
                     None if model in self._no_thinking_config else thinking_budget,
                     deadline,
+                    attachments,
                 )
             except GeminiConfigError as exc:
                 text = exc.detail.lower()
@@ -348,6 +351,7 @@ class GeminiClient:
         max_output_tokens: int,
         thinking_budget: int | None,
         deadline: float | None,
+        attachments: list[tuple[str, bytes]] | None = None,
     ) -> tuple[dict[str, Any], int]:
         config: dict[str, Any] = {
             "temperature": temperature,
@@ -359,7 +363,23 @@ class GeminiClient:
             config["thinkingConfig"] = {"thinkingBudget": thinking_budget}
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        *(
+                            {
+                                "inlineData": {
+                                    "mimeType": mime,
+                                    "data": base64.b64encode(raw).decode(),
+                                }
+                            }
+                            for mime, raw in attachments or []
+                        ),
+                        {"text": prompt},
+                    ],
+                }
+            ],
             "generationConfig": config,
         }
         data = self._post(f"/v1beta/models/{model}:generateContent", body, deadline)

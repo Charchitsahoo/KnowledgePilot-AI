@@ -55,7 +55,7 @@ class FakeGemini:
             resp = self.generate_fail(request)
             if resp is not None:
                 return resp
-        prompt = body["contents"][0]["parts"][0]["text"]  # type: ignore[index]
+        prompt = body["contents"][0]["parts"][-1]["text"]  # type: ignore[index]
         self.prompts.append(prompt)
         answer = self.answer_fn(prompt)
         return httpx.Response(

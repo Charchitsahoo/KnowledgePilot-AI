@@ -62,8 +62,9 @@ def _token(**claims: object) -> str:
 def test_every_non_public_route_is_listed() -> None:
     routes = _protected_routes()
     # Pinned: a new route must be reviewed here (and is then covered by the 401 test below).
-    assert len(routes) == 18, routes
+    assert len(routes) == 19, routes
     assert ("POST", "/api/v1/agent/runs") in routes
+    assert ("GET", "/api/v1/documents/document_id/file") in routes  # original-file download
 
 
 @pytest.mark.parametrize(("method", "path"), _protected_routes())

@@ -63,6 +63,9 @@ def test_render_secrets_are_never_committed(blueprint: dict[str, object]) -> Non
         "GEMINI_API_KEY",
         "CORS_ORIGINS",
         "CORS_ORIGIN_REGEX",
+        "STORAGE_BACKEND",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_KEY",
     ):
         assert env[key] == {"key": key, "sync": False}, key
     assert env["JWT_SECRET"] == {"key": "JWT_SECRET", "generateValue": True}

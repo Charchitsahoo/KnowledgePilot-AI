@@ -32,6 +32,8 @@ export interface DocumentItem {
   embedding_status: EmbeddingStatus
   embedded_chunk_count: number
   embedding_error: string | null
+  /** The original file is kept in storage and can be downloaded. */
+  has_original?: boolean
   created_at: string
   updated_at: string
   indexed_at: string | null
