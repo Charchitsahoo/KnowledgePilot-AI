@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 2. Later phases extend this document.
+Status: updated for Phase 3. Later phases extend this document.
 
 ## Overview
 
@@ -78,6 +78,7 @@ database level as a second line of defence.
 | DELETE | `/api/v1/documents/{id}` | 2 | Bearer |
 | POST | `/api/v1/documents/{id}/reindex` | 2 | Bearer |
 | PUT | `/api/v1/documents/{id}/file` (new version) | 2 | Bearer |
+| POST | `/api/v1/documents/{id}/embed` (embed / resume) | 3 | Bearer |
 | POST | `/api/v1/search` | 4 | Bearer |
 | POST | `/api/v1/chat` | 4 | Bearer |
 | POST | `/api/v1/agent/run` | 5 | Bearer |
@@ -117,6 +118,24 @@ Safety: parsing is pure Python with bounded inputs; DOCX XML is parsed with defu
 entity expansion rejected) after a declared-size and compression-ratio check (zip bombs); a
 cooperative deadline aborts long processing; no file is written to the server's disk by the app.
 
+## Embeddings (Phase 3)
+
+- REST client (`app/gemini/client.py`, httpx, no SDK): `batchEmbedContents`, key in the
+  `x-goog-api-key` header, process-wide token bucket (`GEMINI_REQUESTS_PER_MINUTE`), bounded
+  retries with backoff + jitter honouring `Retry-After`/`RetryInfo`, daily-quota 429s not retried,
+  400/401/403/404 not retried, per-call deadline.
+- Input per chunk: `heading path > ...` + chunk text, document title in the `title` field,
+  `taskType=RETRIEVAL_DOCUMENT`, `outputDimensionality=768`; vectors truncated to 768 if needed
+  and always L2-normalised (cosine HNSW index).
+- `app/embeddings/service.py` is idempotent and resumable: hash each input → copy hits from the
+  per-user `embedding_cache` server-side → embed misses in batches within the per-user daily quota
+  (`usage_log`) and `EMBED_TIME_BUDGET_S` → commit after every batch → set
+  `documents.embedding_status` (`pending` / `partial` / `complete` / `failed`).
+- Runs automatically after upload / re-index / replace (`EMBED_ON_UPLOAD`); Gemini failures never
+  fail the upload. `POST /documents/{id}/embed` resumes. Re-indexing reuses cached vectors, so
+  unchanged chunks cost no API calls.
+- `embed_query()` (RETRIEVAL_QUERY, cached) is ready for Phase 4 retrieval.
+
 ## Directory structure
 
 ```
@@ -127,6 +146,8 @@ backend/
     db/         pool, migrate, repositories (users, …)
     schemas/    pydantic request/response models
     ingestion/  detect, preprocess, parsers/, chunker, pipeline   [Phase 2]
+    gemini/     REST client                                    [Phase 3]
+    embeddings/ embedding service                              [Phase 3]
     retrieval/ generation/ agent/   (later phases)
   migrations/   NNNN_name.sql
   tests/

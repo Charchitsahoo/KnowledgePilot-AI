@@ -21,6 +21,9 @@ class DocumentResponse(BaseModel):
     metadata: dict[str, Any]
     chunker_version: str | None
     embedding_model: str | None
+    embedding_status: str
+    embedded_chunk_count: int
+    embedding_error: str | None
     created_at: datetime
     updated_at: datetime
     indexed_at: datetime | None
