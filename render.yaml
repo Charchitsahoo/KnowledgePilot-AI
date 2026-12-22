@@ -5,10 +5,15 @@
 # is first applied (Dashboard -> New -> Blueprint), and they can be changed later under the
 # service's Environment tab.
 #
+# Deploys: `autoDeployTrigger: checksPass` makes Render deploy a commit on main only after its
+# GitHub checks (Backend CI, Frontend CI) succeed, and `buildFilter` skips deploys for commits
+# that change nothing under backend/. Rollback: Dashboard -> service -> Events -> Rollback.
+#
 # Free plan notes: the service sleeps after 15 min without traffic (first request then takes
 # ~1 min), the filesystem is ephemeral (the app stores nothing on disk), and pre-deploy
 # commands are not available, so migrations run at start-up instead. The migration runner is
-# idempotent and advisory-locked, so running it on every start is safe.
+# idempotent and advisory-locked, so running it on every start is safe. Migrations must stay
+# backwards compatible (expand, then contract in a later release) so a rollback keeps working.
 
 services:
   - type: web
@@ -22,6 +27,14 @@ services:
       python -m app.db.migrate upgrade &&
       uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /health
+    branch: main
+    autoDeployTrigger: checksPass
+    buildFilter:
+      paths:
+        - backend/**
+      ignoredPaths:
+        - backend/tests/**
+        - backend/eval/**
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.8"
@@ -47,6 +60,10 @@ services:
         generateValue: true
       # Comma-separated frontend origins, e.g. https://your-app.vercel.app
       - key: CORS_ORIGINS
+        sync: false
+      # Optional anchored regex for Vercel preview URLs, e.g.
+      # ^https://knowledgepilot-[a-z0-9-]+-yourteam\.vercel\.app$
+      - key: CORS_ORIGIN_REGEX
         sync: false
 
       # --- Free-tier-friendly limits (adjust as needed) ---
