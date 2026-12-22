@@ -52,6 +52,18 @@ class RateLimiter:
             hits.append(now)
             return None
 
+    def retry_after(self, key: str) -> float | None:
+        """Like ``hit`` but records nothing: None if a request would be allowed now."""
+        now = self._clock()
+        with self._lock:
+            hits = self._hits.get(key)
+            if not hits:
+                return None
+            live = [t for t in hits if t > now - self.window_s]
+            if len(live) < self.limit:
+                return None
+            return max(live[0] + self.window_s - now, 0.0)
+
 
 def client_ip(request: Request, trust_proxy: bool) -> str:
     """Client IP. Behind a trusted proxy (Render), use the rightmost X-Forwarded-For hop,

@@ -48,3 +48,8 @@ npm run dev                  # http://localhost:5173
 
 Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 The backend's `CORS_ORIGINS` must include the frontend origin (e.g. `http://localhost:5173`).
+
+## Quality and security
+
+- Security model and tests: [docs/security.md](docs/security.md)
+- RAG evaluation (golden dataset, metrics, CI gate): [docs/evaluation.md](docs/evaluation.md)
