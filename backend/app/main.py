@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
             timeout_s=settings.gemini_timeout_s,
             max_retries=settings.gemini_max_retries,
             requests_per_minute=settings.gemini_requests_per_minute,
+            fallback_models=settings.fallback_models,
         )
         if settings.gemini_api_key
         else None

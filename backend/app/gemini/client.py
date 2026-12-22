@@ -173,7 +173,14 @@ class GeminiClient:
         transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        fallback_models: list[str] | None = None,
+        overload_cooldown_s: float = 60.0,
     ) -> None:
+        # Tried in order when the requested model stays overloaded (503/500/504, timeouts)
+        # or rate-limited (429 from Google; quotas are per model) after its retries.
+        self._fallback_models = list(fallback_models or [])
+        self._overload_cooldown_s = overload_cooldown_s
+        self._overloaded_until: dict[str, float] = {}
         self._http = httpx.Client(
             base_url=base_url,
             timeout=httpx.Timeout(timeout_s, connect=10.0),
@@ -295,9 +302,66 @@ class GeminiClient:
     ) -> tuple[dict[str, Any], int]:
         """Structured (JSON-schema) generation. Returns (parsed object, total tokens).
 
-        Self-healing for model lifecycle changes: if the model no longer exists (404) the
-        newest available Flash model is used instead; if a model rejects ``thinkingConfig``
-        (400 mentioning thinking) the request is retried without it. Both are remembered."""
+        If the model is overloaded (Google 503 "high demand", other 5xx, timeouts) or
+        rate-limited after its retries, the configured fallback models are tried in order.
+        An overloaded model is skipped for ``overload_cooldown_s`` so later requests don't
+        wait on it again. Bad requests and bad keys are never retried on other models."""
+        candidates = list(dict.fromkeys([model, *self._fallback_models]))
+        now = self._clock()
+        ready = [m for m in candidates if self._overloaded_until.get(m, 0.0) <= now]
+        # If every model is cooling down, still try them all (in order) rather than fail.
+        order = ready + [m for m in candidates if m not in ready]
+        last: GeminiError | None = None
+        for i, current in enumerate(order):
+            try:
+                result = self._generate_with_model(
+                    current,
+                    system,
+                    prompt,
+                    schema,
+                    temperature,
+                    max_output_tokens,
+                    thinking_budget,
+                    deadline,
+                    attachments,
+                )
+            except (GeminiUnavailableError, GeminiQuotaError) as exc:
+                if isinstance(exc, GeminiQuotaError) and exc.status_code is None:
+                    raise  # our own process-wide throttle: another model won't help
+                with self._lock:
+                    self._overloaded_until[current] = self._clock() + self._overload_cooldown_s
+                last = exc
+                if i + 1 < len(order):
+                    logger.warning(
+                        "gemini model %s unavailable (%s %s); trying %s",
+                        current,
+                        exc.status_code,
+                        exc,
+                        order[i + 1],
+                    )
+                continue
+            if current != model:
+                logger.info("answered with fallback model %s", current)
+            return result
+        assert last is not None
+        raise last
+
+    def _generate_with_model(
+        self,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        temperature: float,
+        max_output_tokens: int,
+        thinking_budget: int | None,
+        deadline: float | None,
+        attachments: list[tuple[str, bytes]] | None,
+    ) -> tuple[dict[str, Any], int]:
+        """One model, with self-healing for model lifecycle changes: if the model no longer
+        exists (404) the newest available Flash model is used instead; if a model rejects
+        ``thinkingConfig`` (400 mentioning thinking) it is retried without it. Both are
+        remembered."""
         requested = model
         model = self._model_alias.get(model, model)
         fell_back = False

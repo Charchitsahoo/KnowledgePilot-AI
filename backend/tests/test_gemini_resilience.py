@@ -133,3 +133,81 @@ def test_fallback_model_also_missing_stops() -> None:
     with pytest.raises(GeminiConfigError):
         _gen(c)
     assert len(seen) == 3  # original, listing, one fallback attempt: bounded
+
+
+def _overloaded() -> httpx.Response:
+    return _err(503, "This model is currently experiencing high demand.", "UNAVAILABLE")
+
+
+def _fb_client(
+    handler: Callable[[httpx.Request], httpx.Response], clock: list[float]
+) -> tuple[GeminiClient, list[str]]:
+    seen: list[str] = []
+
+    def wrapped(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path.split("/")[-1].split(":")[0])
+        return handler(req)
+
+    c = GeminiClient(
+        "k",
+        transport=httpx.MockTransport(wrapped),
+        sleep=lambda _s: None,
+        clock=lambda: clock[0],
+        max_retries=1,
+        fallback_models=["lite", "older"],
+    )
+    return c, seen
+
+
+def test_overloaded_model_falls_back_and_cools_down() -> None:
+    clock = [0.0]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return _overloaded() if "/main:" in req.url.path else httpx.Response(200, json=OK)
+
+    c, seen = _fb_client(handler, clock)
+    assert _gen(c, model="main") == {"answer": "ok"}
+    assert seen == ["main", "main", "lite"]  # retried once, then the first backup
+    seen.clear()
+    _gen(c, model="main")  # main is cooling down: straight to the backup
+    assert seen == ["lite"]
+    seen.clear()
+    clock[0] = 61.0  # cooldown over: main is tried first again
+    _gen(c, model="main")
+    assert seen[0] == "main"
+
+
+def test_all_models_overloaded_raises_unavailable() -> None:
+    from app.gemini.client import GeminiUnavailableError
+
+    c, seen = _fb_client(lambda _r: _overloaded(), [0.0])
+    with pytest.raises(GeminiUnavailableError):
+        _gen(c, model="main")
+    assert seen == ["main", "main", "lite", "lite", "older", "older"]  # bounded
+
+
+def test_rate_limited_model_falls_back_but_bad_key_does_not() -> None:
+    def rate_limited(req: httpx.Request) -> httpx.Response:
+        if "/main:" in req.url.path:
+            return _err(429, "Quota exceeded for metric per minute", "RESOURCE_EXHAUSTED")
+        return httpx.Response(200, json=OK)
+
+    c, seen = _fb_client(rate_limited, [0.0])
+    assert _gen(c, model="main") == {"answer": "ok"} and seen[-1] == "lite"
+
+    c2, seen2 = _fb_client(lambda _r: _err(403, "API key not valid.", "PERMISSION_DENIED"), [0.0])
+    with pytest.raises(GeminiConfigError):
+        _gen(c2, model="main")
+    assert seen2 == ["main"]
+
+
+def test_fallback_models_setting() -> None:
+    from pydantic import ValidationError
+
+    from tests.conftest import make_settings
+
+    assert make_settings().fallback_models == ["gemini-flash-lite-latest", "gemini-2.5-flash"]
+    assert make_settings(generation_fallback_models=" a-1 , ,b ").fallback_models == ["a-1", "b"]
+    assert make_settings(generation_fallback_models="").fallback_models == []
+    with pytest.raises(ValidationError):
+        make_settings(generation_fallback_models="ok,../evil")
