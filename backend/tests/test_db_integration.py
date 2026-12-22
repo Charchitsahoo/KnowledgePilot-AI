@@ -23,6 +23,7 @@ EXPECTED_TABLES = {
     "usage_log",
     "schema_migrations",
     "document_contents",
+    "agent_runs",
 }
 
 

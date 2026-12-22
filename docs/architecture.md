@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 4. Later phases extend this document.
+Status: updated for Phase 5. Later phases extend this document.
 
 ## Overview
 
@@ -157,6 +157,24 @@ low lexical grounding flagged. Prompt-injection defence: sources are delimited, 
 text inside documents/questions is defanged, and the model is told source text is data.
 Per-user chat rate limit and daily generation quota (`usage_log`).
 
+## Research agent (Phase 5)
+
+`POST /api/v1/agent/runs` with `task_type` = `answer | compare | summarize | quiz | gaps`.
+
+```
+deterministic first tool (search / compare / summarize)
+  └─▶ planner loop: Gemini picks one of 4 fixed tools or "finish" (JSON schema, validated args)
+        search_knowledge · retrieve_more (excludes gathered chunks) · compare_documents · summarize_document
+  └─▶ synthesis: grounded JSON result (answer, citations, missing_information, quiz questions)
+  └─▶ optional gap-filling round: retrieve_more on reported gaps, then re-synthesise
+```
+
+Hard stops: max tool steps, max Gemini calls (one reserved for synthesis, capped by the
+user's remaining daily quota), wall-clock timeout, evidence-pool size, repeated identical
+calls, consecutive steps without new evidence, invalid calls, max synthesis rounds. Tools are
+retrieval only (no LLM, no side effects) and document ids are ownership-checked. Every run is
+stored in `agent_runs` (step trace + result) for audit.
+
 ## Directory structure
 
 ```
@@ -171,7 +189,7 @@ backend/
     embeddings/ embedding service                              [Phase 3]
     retrieval/  search, fusion, context, pipeline              [Phase 4]
     generation/ grounded answers                               [Phase 4]
-    agent/      (Phase 5)
+    agent/      tools, prompts, bounded runner                 [Phase 5]
   migrations/   NNNN_name.sql
   tests/
 frontend/       (Phase 6)
