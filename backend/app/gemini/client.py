@@ -33,9 +33,11 @@ class GeminiError(Exception):
 
     retryable = True
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(self, message: str, status_code: int | None = None, detail: str = "") -> None:
         super().__init__(message)
         self.status_code = status_code
+        # Gemini's own error text (for server logs only; never sent to API clients).
+        self.detail = detail
 
 
 class GeminiQuotaError(GeminiError):
@@ -114,6 +116,42 @@ def _retry_delay(resp: httpx.Response) -> float | None:
     return None
 
 
+def _error_detail(resp: httpx.Response) -> str:
+    """Gemini's error status + message, for logs. Contains no credentials (key is a header)."""
+    try:
+        err = resp.json().get("error", {})
+        return f"{err.get('status', '')}: {str(err.get('message', ''))[:300]}".strip(": ")
+    except (ValueError, AttributeError):
+        return resp.text[:300]
+
+
+# Model names that are not general text models, or not stable enough to fall back to.
+_NOT_TEXT = re.compile(
+    r"(embed|aqa|imagen|image|veo|tts|audio|live|vision|learnlm|gemma|robotics|"
+    r"computer-use|exp|preview|thinking)"
+)
+
+
+def pick_fallback_model(models: list[dict[str, Any]], unavailable: str) -> str | None:
+    """Best replacement for a retired model: newest stable Flash (non-Lite first) that
+    supports generateContent. Returns the bare model id, or None."""
+    candidates: list[tuple[tuple[float, int, int], str]] = []
+    for m in models:
+        name = str(m.get("name", "")).removeprefix("models/")
+        if not name or name == unavailable or _NOT_TEXT.search(name):
+            continue
+        if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+            continue
+        version = re.search(r"gemini-(\d+(?:\.\d+)?)", name)
+        if not version or "flash" not in name:
+            continue
+        lite = 1 if "lite" in name else 0
+        latest = 1 if name.endswith("-latest") else 0
+        # Highest version first, then non-lite, then the stable (non -latest) alias.
+        candidates.append(((float(version.group(1)), -lite, -latest), name))
+    return max(candidates)[1] if candidates else None
+
+
 def _is_daily_quota(resp: httpx.Response) -> bool:
     try:
         text = resp.text.lower()
@@ -145,6 +183,10 @@ class GeminiClient:
         self._bucket = TokenBucket(requests_per_minute, clock, sleep)
         self._clock = clock
         self._sleep = sleep
+        # Learned at runtime: replacement for a retired model, models rejecting thinkingConfig.
+        self._model_alias: dict[str, str] = {}
+        self._no_thinking_config: set[str] = set()
+        self._lock = threading.Lock()
 
     def close(self) -> None:
         self._http.close()
@@ -175,7 +217,14 @@ class GeminiClient:
                     except ValueError as exc:
                         raise GeminiResponseError("Malformed Gemini response") from exc
                     return data
-                logger.warning("gemini error status=%s attempt=%s", resp.status_code, attempt + 1)
+                detail = _error_detail(resp)
+                logger.warning(
+                    "gemini error status=%s attempt=%s path=%s detail=%s",
+                    resp.status_code,
+                    attempt + 1,
+                    path.split(":")[0],
+                    detail,
+                )
                 if resp.status_code == 429:
                     if _is_daily_quota(resp):
                         raise GeminiQuotaError("Gemini daily quota exhausted", 429)
@@ -188,7 +237,9 @@ class GeminiClient:
                     delay = _retry_delay(resp)
                 else:
                     raise GeminiConfigError(
-                        "Gemini rejected the request (check API key and model)", resp.status_code
+                        "Gemini rejected the request (check API key and model)",
+                        resp.status_code,
+                        detail,
                     )
             if attempt == self._max_retries:
                 break
@@ -197,6 +248,36 @@ class GeminiClient:
                 break
             self._sleep(backoff)
         raise last
+
+    def list_models(self) -> list[dict[str, Any]]:
+        """Models available to this API key (one request, not retried)."""
+        try:
+            resp = self._http.get("/v1beta/models", params={"pageSize": 1000}, timeout=15.0)
+        except httpx.HTTPError as exc:
+            raise GeminiUnavailableError("Could not list Gemini models") from exc
+        if resp.status_code != 200:
+            raise GeminiConfigError(
+                "Could not list Gemini models", resp.status_code, _error_detail(resp)
+            )
+        models = resp.json().get("models", [])
+        return models if isinstance(models, list) else []
+
+    def _resolve_retired_model(self, model: str, unavailable: str) -> str | None:
+        try:
+            replacement = pick_fallback_model(self.list_models(), unavailable)
+        except GeminiError as exc:
+            logger.warning("model fallback lookup failed: %s %s", type(exc).__name__, exc.detail)
+            return None
+        if replacement:
+            logger.warning(
+                "gemini model %s is unavailable; using %s instead (set GENERATION_MODEL to make "
+                "this permanent)",
+                unavailable,
+                replacement,
+            )
+            with self._lock:
+                self._model_alias[model] = replacement
+        return replacement
 
     def generate_json(
         self,
@@ -210,7 +291,64 @@ class GeminiClient:
         thinking_budget: int | None = 0,
         deadline: float | None = None,
     ) -> tuple[dict[str, Any], int]:
-        """Structured (JSON-schema) generation. Returns (parsed object, total tokens)."""
+        """Structured (JSON-schema) generation. Returns (parsed object, total tokens).
+
+        Self-healing for model lifecycle changes: if the model no longer exists (404) the
+        newest available Flash model is used instead; if a model rejects ``thinkingConfig``
+        (400 mentioning thinking) the request is retried without it. Both are remembered."""
+        requested = model
+        model = self._model_alias.get(model, model)
+        fell_back = False
+        # Bounded: original, without thinkingConfig, fallback model, fallback without thinking.
+        for _ in range(4):
+            try:
+                return self._generate_once(
+                    model,
+                    system,
+                    prompt,
+                    schema,
+                    temperature,
+                    max_output_tokens,
+                    None if model in self._no_thinking_config else thinking_budget,
+                    deadline,
+                )
+            except GeminiConfigError as exc:
+                text = exc.detail.lower()
+                if (
+                    exc.status_code == 400
+                    and "thinking" in text
+                    and model not in self._no_thinking_config
+                ):
+                    logger.warning("model %s rejects thinkingConfig; retrying without it", model)
+                    with self._lock:
+                        self._no_thinking_config.add(model)
+                    continue
+                if exc.status_code == 404 or (
+                    exc.status_code == 400
+                    and "model" in text
+                    and ("not found" in text or "not supported" in text)
+                ):
+                    if fell_back:
+                        raise
+                    fell_back = True
+                    replacement = self._resolve_retired_model(requested, unavailable=model)
+                    if replacement and replacement != model:
+                        model = replacement
+                        continue
+                raise
+        raise GeminiUnavailableError("Gemini request could not be completed")
+
+    def _generate_once(
+        self,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        temperature: float,
+        max_output_tokens: int,
+        thinking_budget: int | None,
+        deadline: float | None,
+    ) -> tuple[dict[str, Any], int]:
         config: dict[str, Any] = {
             "temperature": temperature,
             "maxOutputTokens": max_output_tokens,
@@ -240,7 +378,16 @@ class GeminiClient:
         try:
             parsed = json.loads(text)
         except ValueError as exc:
-            raise GeminiResponseError("The model returned an incomplete answer") from exc
+            reason = cand.get("finishReason")
+            logger.warning(
+                "gemini returned non-JSON text: model=%s finishReason=%s chars=%s",
+                model,
+                reason,
+                len(text),
+            )
+            raise GeminiResponseError(
+                "The model returned an incomplete answer", None, f"finishReason={reason}"
+            ) from exc
         if not isinstance(parsed, dict):
             raise GeminiResponseError("The model returned an unexpected answer format")
         usage = data.get("usageMetadata", {})

@@ -139,7 +139,12 @@ def chat(
             headers={"Retry-After": "60"},
         ) from None
     except GeminiError as exc:
-        logger.warning("generation failed: %s", type(exc).__name__)
+        logger.warning(
+            "generation failed: %s status=%s detail=%s",
+            type(exc).__name__,
+            exc.status_code,
+            exc.detail,
+        )
         raise AppError(
             503, "generation_unavailable", "Could not generate an answer right now; please retry"
         ) from None

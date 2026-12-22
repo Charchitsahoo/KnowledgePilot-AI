@@ -85,9 +85,11 @@ class Settings(BaseSettings):
     max_context_tokens: int = Field(default=6000, ge=500, le=100_000)
 
     # Generation
-    generation_model: str = Field(default="gemini-2.5-flash", pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    # Google's rolling alias for the current Flash model; if a configured model is retired the
+    # client falls back to the newest available Flash model automatically.
+    generation_model: str = Field(default="gemini-flash-latest", pattern=r"^[a-z0-9][a-z0-9.\-]*$")
     generation_temperature: float = Field(default=0.2, ge=0, le=2)
-    generation_max_output_tokens: int = Field(default=2048, ge=128, le=8192)
+    generation_max_output_tokens: int = Field(default=8192, ge=128, le=65536)  # incl. thinking
     generation_thinking_budget: int = Field(default=0, ge=-1)  # -1: don't send thinkingConfig
     generation_timeout_s: float = Field(default=60.0, gt=0, le=300)
     max_question_chars: int = Field(default=2000, ge=10, le=10_000)
