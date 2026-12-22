@@ -211,3 +211,48 @@ def test_fallback_models_setting() -> None:
     assert make_settings(generation_fallback_models="").fallback_models == []
     with pytest.raises(ValidationError):
         make_settings(generation_fallback_models="ok,../evil")
+
+
+def test_hung_model_cannot_use_up_the_whole_time_budget() -> None:
+    """Regression (production log): the main model hung until the 60 s deadline, so the
+    backups got no time. Each model now gets a share of the remaining time."""
+    clock = [0.0]
+    timeouts: list[tuple[str, float]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        name = req.url.path.split("/")[-1].split(":")[0]
+        read_timeout = float(req.extensions["timeout"]["read"])
+        timeouts.append((name, read_timeout))
+        if name == "main":
+            clock[0] += read_timeout  # hangs until its timeout
+            raise httpx.ReadTimeout("hung", request=req)
+        return httpx.Response(200, json=OK)
+
+    c, _seen = _fb_client(handler, clock)
+    raw, _ = c.generate_json(
+        model="main", system="s", prompt="p", schema={}, deadline=clock[0] + 60.0
+    )
+    assert raw == {"answer": "ok"}
+    assert timeouts[0] == ("main", 20.0)  # 60 s shared by 3 models
+    assert timeouts[-1][0] == "lite" and timeouts[-1][1] > 15  # the backup still has time
+
+
+def test_overloaded_model_is_retried_once_when_backups_exist() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        return _overloaded() if "/main:" in req.url.path else httpx.Response(200, json=OK)
+
+    seen: list[str] = []
+
+    def wrapped(req: httpx.Request) -> httpx.Response:
+        seen.append(req.url.path.split("/")[-1].split(":")[0])
+        return handler(req)
+
+    c = GeminiClient(
+        "k",
+        transport=httpx.MockTransport(wrapped),
+        sleep=lambda _s: None,
+        max_retries=3,
+        fallback_models=["lite"],
+    )
+    _gen(c, model="main")
+    assert seen == ["main", "main", "lite"]  # not 4 attempts on the overloaded model
