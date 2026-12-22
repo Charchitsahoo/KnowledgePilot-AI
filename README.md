@@ -26,3 +26,13 @@ ruff check . && ruff format --check . && mypy && pytest
 Database integration tests run when `TEST_DATABASE_URL` points at a disposable Postgres with
 pgvector whose database name contains `test` (they drop and recreate the schema). CI runs them
 against a `pgvector/pgvector:pg16` service container — never against Neon.
+
+## Deploy the backend to Render (free plan)
+
+1. Create a free Neon project, then copy its **pooled** and **direct** connection strings.
+2. In Render: **New → Blueprint**, pick this repository. Render reads `render.yaml`.
+3. Enter the secrets it asks for: `DATABASE_URL` (pooled), `MIGRATION_DATABASE_URL` (direct),
+   `GEMINI_API_KEY` (optional), `CORS_ORIGINS`. `JWT_SECRET` is generated automatically.
+4. Deploy. Migrations run automatically at start-up; check `https://<service>.onrender.com/health`.
+
+The free instance sleeps after 15 minutes idle; the first request afterwards takes about a minute.
