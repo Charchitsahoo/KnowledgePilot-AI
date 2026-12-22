@@ -199,9 +199,16 @@ class GeminiClient:
     def close(self) -> None:
         self._http.close()
 
-    def _post(self, path: str, body: dict[str, Any], deadline: float | None) -> dict[str, Any]:
+    def _post(
+        self,
+        path: str,
+        body: dict[str, Any],
+        deadline: float | None,
+        max_retries: int | None = None,
+    ) -> dict[str, Any]:
         last: GeminiError = GeminiUnavailableError("Gemini request failed")
-        for attempt in range(self._max_retries + 1):
+        retries = self._max_retries if max_retries is None else max_retries
+        for attempt in range(retries + 1):
             if not self._bucket.acquire(deadline):
                 raise GeminiQuotaError("Local Gemini request budget exhausted for now")
             remaining = None if deadline is None else deadline - self._clock()
@@ -249,7 +256,7 @@ class GeminiClient:
                         resp.status_code,
                         detail,
                     )
-            if attempt == self._max_retries:
+            if attempt == retries:
                 break
             backoff = delay if delay is not None else min(2**attempt, 16) + random.uniform(0, 0.5)  # noqa: S311
             if deadline is not None and self._clock() + backoff > deadline:
@@ -313,6 +320,13 @@ class GeminiClient:
         order = ready + [m for m in candidates if m not in ready]
         last: GeminiError | None = None
         for i, current in enumerate(order):
+            left = len(order) - i
+            # With backups still to try, this model gets only its share of the remaining
+            # time and one retry, so a hung or overloaded model can't starve the backups.
+            model_deadline = deadline
+            if deadline is not None and left > 1:
+                model_deadline = self._clock() + max(deadline - self._clock(), 0.0) / left
+            retries = min(self._max_retries, 1) if left > 1 else None
             try:
                 result = self._generate_with_model(
                     current,
@@ -322,8 +336,9 @@ class GeminiClient:
                     temperature,
                     max_output_tokens,
                     thinking_budget,
-                    deadline,
+                    model_deadline,
                     attachments,
+                    retries,
                 )
             except (GeminiUnavailableError, GeminiQuotaError) as exc:
                 if isinstance(exc, GeminiQuotaError) and exc.status_code is None:
@@ -357,6 +372,7 @@ class GeminiClient:
         thinking_budget: int | None,
         deadline: float | None,
         attachments: list[tuple[str, bytes]] | None,
+        max_retries: int | None = None,
     ) -> tuple[dict[str, Any], int]:
         """One model, with self-healing for model lifecycle changes: if the model no longer
         exists (404) the newest available Flash model is used instead; if a model rejects
@@ -378,6 +394,7 @@ class GeminiClient:
                     None if model in self._no_thinking_config else thinking_budget,
                     deadline,
                     attachments,
+                    max_retries,
                 )
             except GeminiConfigError as exc:
                 text = exc.detail.lower()
@@ -416,6 +433,7 @@ class GeminiClient:
         thinking_budget: int | None,
         deadline: float | None,
         attachments: list[tuple[str, bytes]] | None = None,
+        max_retries: int | None = None,
     ) -> tuple[dict[str, Any], int]:
         config: dict[str, Any] = {
             "temperature": temperature,
@@ -446,7 +464,7 @@ class GeminiClient:
             ],
             "generationConfig": config,
         }
-        data = self._post(f"/v1beta/models/{model}:generateContent", body, deadline)
+        data = self._post(f"/v1beta/models/{model}:generateContent", body, deadline, max_retries)
         if data.get("promptFeedback", {}).get("blockReason"):
             raise GeminiResponseError("The request was blocked by the model's safety filters")
         candidates = data.get("candidates")
