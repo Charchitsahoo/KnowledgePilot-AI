@@ -34,7 +34,7 @@ def get_pool(request: Request) -> Pool:
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
-def _enforce(limiter: RateLimiter, key: str) -> None:
+def enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
     retry_after = limiter.hit(key)
     if retry_after is not None:
         raise AppError(
@@ -47,7 +47,7 @@ def _enforce(limiter: RateLimiter, key: str) -> None:
 
 def auth_rate_limit(request: Request, settings: SettingsDep) -> None:
     """Per-IP limit for unauthenticated auth endpoints (brute-force protection)."""
-    _enforce(request.app.state.auth_limiter, client_ip(request, settings.trust_proxy))
+    enforce_rate_limit(request.app.state.auth_limiter, client_ip(request, settings.trust_proxy))
 
 
 def _unauthorized() -> AppError:
@@ -76,7 +76,7 @@ def get_current_user(
         user = users.get_active_user(conn, user_id)
     if user is None:
         raise _unauthorized()
-    _enforce(request.app.state.api_limiter, f"user:{user['id']}")
+    enforce_rate_limit(request.app.state.api_limiter, f"user:{user['id']}")
     return user
 
 

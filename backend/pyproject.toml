@@ -16,6 +16,10 @@ dependencies = [
   "psycopg[binary,pool]>=3.2,<4",
   "argon2-cffi>=23.1,<26",
   "PyJWT>=2.9,<3",
+  "python-multipart>=0.0.18",
+  "pypdf>=5.1,<8",
+  "beautifulsoup4>=4.12,<5",
+  "defusedxml>=0.7,<1",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +28,7 @@ dev = [
   "httpx>=0.27,<1",
   "ruff>=0.6,<1",
   "mypy>=1.11,<2",
+  "types-defusedxml>=0.7",
 ]
 
 [tool.setuptools.packages.find]
@@ -39,6 +44,8 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S105", "S106", "S608"]
+# Repositories interpolate only constant column lists; all values are bound parameters.
+"app/db/*.py" = ["S608"]
 
 [tool.mypy]
 python_version = "3.11"
