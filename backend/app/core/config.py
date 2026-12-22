@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     # Google's rolling alias for the current Flash model; if a configured model is retired the
     # client falls back to the newest available Flash model automatically.
     generation_model: str = Field(default="gemini-flash-latest", pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    # Comma-separated backups, tried in order when the main model is overloaded (Google 503
+    # "high demand") or rate-limited. Free-tier quotas are per model, so these add capacity.
+    generation_fallback_models: str = "gemini-flash-lite-latest,gemini-2.5-flash"
     generation_temperature: float = Field(default=0.2, ge=0, le=2)
     generation_max_output_tokens: int = Field(default=8192, ge=128, le=65536)  # incl. thinking
     generation_thinking_budget: int = Field(default=0, ge=-1)  # -1: don't send thinkingConfig
@@ -152,6 +155,19 @@ class Settings(BaseSettings):
                     "SUPABASE_URL must be an https:// origin, e.g. https://x.supabase.co"
                 )
         return self
+
+    @field_validator("generation_fallback_models")
+    @classmethod
+    def _check_fallback_models(cls, v: str) -> str:
+        names = [m.strip() for m in v.split(",") if m.strip()]
+        for name in names:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9.\-]*", name):
+                raise ValueError(f"Invalid model name in GENERATION_FALLBACK_MODELS: {name!r}")
+        return ",".join(names)
+
+    @property
+    def fallback_models(self) -> list[str]:
+        return [m for m in self.generation_fallback_models.split(",") if m]
 
     @field_validator("jwt_secret")
     @classmethod
