@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 5. Later phases extend this document.
+Status: updated for Phase 6. Later phases extend this document.
 
 ## Overview
 
@@ -174,6 +174,21 @@ user's remaining daily quota), wall-clock timeout, evidence-pool size, repeated 
 calls, consecutive steps without new evidence, invalid calls, max synthesis rounds. Tools are
 retrieval only (no LLM, no side effects) and document ids are ownership-checked. Every run is
 stored in `agent_runs` (step trace + result) for audit.
+
+## Frontend (Phase 6)
+
+React 19 + Vite + TypeScript (strict) + Tailwind v4, React Router. No UI or state library.
+
+| Route | Page |
+|---|---|
+| `/login`, `/register` | Email/password auth (JWT kept in `sessionStorage`, cleared on 401) |
+| `/` | Documents: drag-and-drop upload (client pre-checks type/size), status, embed, re-index, delete |
+| `/chat`, `/chat/:id` | Grounded Q&A: conversations, clickable `[S#]` citations, source cards, evidence warnings |
+| `/research` | Research agent: answer / compare / summarize / quiz / gaps, document scope, interactive quiz, step trace, run history |
+
+Model output is rendered through a small Markdown-subset parser into React elements; raw HTML
+is never injected (`dangerouslySetInnerHTML` is banned by lint). `vercel.json` provides the SPA
+fallback and security headers.
 
 ## Directory structure
 
