@@ -51,6 +51,21 @@ class Settings(BaseSettings):
     chunk_overlap_tokens: int = Field(default=60, ge=0)
     chunk_min_tokens: int = Field(default=40, ge=0)
 
+    # Gemini embeddings. Without GEMINI_API_KEY, documents are stored but not embedded
+    # (embedding_status stays 'pending' and full-text search still works).
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com"
+    gemini_timeout_s: float = Field(default=30.0, gt=0, le=120)
+    gemini_max_retries: int = Field(default=3, ge=0, le=6)
+    # Client-side throttle for the whole process (free tier quotas are small; keep low).
+    gemini_requests_per_minute: int = Field(default=30, gt=0, le=1000)
+    embedding_model: str = Field(default="gemini-embedding-001", pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    embedding_dim: Literal[768] = 768  # fixed by the vector(768) columns
+    embedding_batch_size: int = Field(default=32, ge=1, le=100)
+    embed_on_upload: bool = True
+    embed_time_budget_s: float = Field(default=45.0, gt=0, le=300)  # per request
+    max_embed_texts_per_user_per_day: int = Field(default=3000, ge=0)
+
     @model_validator(mode="after")
     def _chunk_sizes_consistent(self) -> "Settings":
         if (

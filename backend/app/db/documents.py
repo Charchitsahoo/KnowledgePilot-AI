@@ -19,6 +19,8 @@ from app.ingestion.pipeline import ProcessedDocument
 DOC_COLUMNS = (
     "id, filename, title, source_format, content_type, file_size_bytes, status, version, "
     "chunk_count, token_count, metadata, chunker_version, embedding_model, "
+    "embedding_status, embedded_chunk_count, embedding_error, "
+    "embedding_status, embedded_chunk_count, embedding_error, "
     "created_at, updated_at, indexed_at"
 )
 
@@ -147,7 +149,8 @@ def replace_document_content(
                 "content_hash = %s, text_hash = %s, source_format = %s, title = %s, "
                 "metadata = %s, chunk_count = %s, token_count = %s, chunker_version = %s, "
                 "version = version + 1, status = 'ready', error_message = NULL, "
-                "embedding_model = NULL, indexed_at = now() "
+                "embedding_model = NULL, embedding_status = 'pending', embedded_chunk_count = 0, "
+                "embedding_error = NULL, indexed_at = now() "
                 f"WHERE id = %s AND user_id = %s RETURNING {DOC_COLUMNS}",  # noqa: S608
                 (
                     filename,
@@ -226,7 +229,8 @@ def reindex_document(
         return conn.execute(
             "UPDATE documents SET chunk_count = %s, token_count = %s, chunker_version = %s, "
             "version = version + 1, status = 'ready', error_message = NULL, "
-            "embedding_model = NULL, indexed_at = now() "
+            "embedding_model = NULL, embedding_status = 'pending', embedded_chunk_count = 0, "
+            "embedding_error = NULL, indexed_at = now() "
             f"WHERE id = %s AND user_id = %s RETURNING {DOC_COLUMNS}",  # noqa: S608
             (
                 len(chunks),

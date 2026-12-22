@@ -7,6 +7,7 @@ exhaust the free-tier instance's memory or CPU.
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from collections.abc import Iterator
@@ -14,12 +15,14 @@ from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
+from psycopg.rows import DictRow
 
 from app.api.deps import CurrentUser, SettingsDep, enforce_rate_limit, get_pool
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db import documents as repo
 from app.db.pool import transaction
+from app.embeddings.service import embed_document
 from app.ingestion.chunker import ChunkingConfig
 from app.ingestion.detect import sanitize_filename
 from app.ingestion.errors import FileTooLargeError
@@ -38,6 +41,7 @@ from app.schemas.documents import (
 )
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
+logger = logging.getLogger(__name__)
 
 UploadDep = Annotated[UploadFile, File(description="PDF, DOCX, HTML, Markdown, TXT or CSV")]
 
@@ -82,6 +86,28 @@ def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
     if len(data) > max_bytes:
         raise FileTooLargeError()
     return data
+
+
+def _embed_and_refresh(
+    request: Request, settings: Settings, user_id: uuid.UUID, row: DictRow
+) -> DictRow:
+    """Embed a freshly (re)indexed document within the request's time budget.
+
+    Failures are recorded on the document (embedding_status / embedding_error) and never
+    fail the upload: the document is already stored and full-text searchable.
+    """
+    client = request.app.state.gemini
+    if not settings.embed_on_upload or client is None:
+        return row
+    pool = get_pool(request)
+    try:
+        embed_document(pool, settings, client, user_id, row["id"])
+        with transaction(pool, settings.db_statement_timeout_ms) as conn:
+            fresh = repo.get_document(conn, user_id, row["id"])
+    except Exception:  # noqa: BLE001 - embedding is best-effort here; resumable later
+        logger.exception("auto-embedding failed for document %s", row["id"])
+        return row
+    return fresh or row
 
 
 def _not_found() -> AppError:
@@ -138,7 +164,7 @@ def upload_document(
             )
         except repo.DuplicateDocumentError:
             raise _duplicate(None) from None
-    return DocumentResponse.model_validate(row)
+    return DocumentResponse.model_validate(_embed_and_refresh(request, settings, user["id"], row))
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -226,7 +252,7 @@ def reindex_document(
         row = repo.reindex_document(conn, user["id"], document_id, chunks, cfg.version)
     if row is None:
         raise _not_found()
-    return DocumentResponse.model_validate(row)
+    return DocumentResponse.model_validate(_embed_and_refresh(request, settings, user["id"], row))
 
 
 @router.put("/{document_id}/file", response_model=DocumentResponse)
@@ -270,6 +296,27 @@ def replace_document_file(
             )
         except repo.DuplicateDocumentError:
             raise _duplicate(None) from None
+    if row is None:
+        raise _not_found()
+    return DocumentResponse.model_validate(_embed_and_refresh(request, settings, user["id"], row))
+
+
+@router.post("/{document_id}/embed", response_model=DocumentResponse)
+def embed_document_endpoint(
+    document_id: uuid.UUID, request: Request, settings: SettingsDep, user: CurrentUser
+) -> DocumentResponse:
+    """Embed (or resume embedding) chunks that have no vector yet. Idempotent."""
+    enforce_rate_limit(request.app.state.upload_limiter, f"upload:{user['id']}")
+    client = request.app.state.gemini
+    if client is None:
+        raise AppError(503, "embeddings_not_configured", "Embeddings are not configured")
+    pool = get_pool(request)
+    with transaction(pool, settings.db_statement_timeout_ms) as conn:
+        if repo.get_document(conn, user["id"], document_id) is None:
+            raise _not_found()
+    embed_document(pool, settings, client, user["id"], document_id)
+    with transaction(pool, settings.db_statement_timeout_ms) as conn:
+        row = repo.get_document(conn, user["id"], document_id)
     if row is None:
         raise _not_found()
     return DocumentResponse.model_validate(row)

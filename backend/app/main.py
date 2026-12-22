@@ -19,6 +19,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import RequestContextMiddleware, install_error_handlers
 from app.core.rate_limit import RateLimiter
 from app.db.pool import create_pool
+from app.gemini.client import GeminiClient
 
 logger = logging.getLogger("app")
 
@@ -37,6 +38,8 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
             pool = getattr(app.state, "pool", None)
             if pool is not None:
                 pool.close()
+            if app.state.gemini is not None:
+                app.state.gemini.close()
 
     is_prod = settings.env == "production"
     app = FastAPI(
@@ -53,6 +56,17 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
     app.state.api_limiter = RateLimiter(settings.rate_limit_api_per_minute, 60)
     app.state.upload_limiter = RateLimiter(settings.rate_limit_upload_per_minute, 60)
     app.state.ingest_slots = threading.BoundedSemaphore(settings.max_concurrent_ingestions)
+    app.state.gemini = (
+        GeminiClient(
+            settings.gemini_api_key.get_secret_value(),
+            base_url=settings.gemini_base_url,
+            timeout_s=settings.gemini_timeout_s,
+            max_retries=settings.gemini_max_retries,
+            requests_per_minute=settings.gemini_requests_per_minute,
+        )
+        if settings.gemini_api_key
+        else None
+    )
 
     # Reject oversized bodies before anything parses them (1 MiB multipart overhead allowed).
     # Added first so CORS wraps it and browsers can read the 413.
