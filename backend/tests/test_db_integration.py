@@ -94,11 +94,13 @@ def test_chunk_cannot_reference_other_users_document(migrated_db: str) -> None:
         doc = _doc(conn, a, H1)
         sql = (
             "INSERT INTO chunks (document_id, user_id, ordinal, content, content_hash) "
-            "VALUES (%s, %s, 0, 'hello world', %s)"
+            "VALUES (%s, %s, %s, 'hello world', %s)"
         )
-        conn.execute(sql, (doc, a, H1))
+        conn.execute(sql, (doc, a, 0, H1))
+        # Distinct ordinal so only the ownership foreign key can reject the row (a repeated
+        # ordinal could trip the (document_id, ordinal) unique key first).
         with pytest.raises(psycopg.errors.ForeignKeyViolation):
-            conn.execute(sql, (doc, b, H1))
+            conn.execute(sql, (doc, b, 1, H1))
 
 
 def test_vector_dimension_enforced_and_fts_generated(migrated_db: str) -> None:
