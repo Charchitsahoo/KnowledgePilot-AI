@@ -21,6 +21,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from app.core.body_limit import STATE_FLAG as BODY_TOO_LARGE_FLAG
+from app.ingestion.errors import IngestionError
+
 logger = logging.getLogger("app.errors")
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -33,12 +36,14 @@ class AppError(Exception):
         code: str,
         message: str,
         headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.headers = headers
+        self.extra = extra
 
 
 def _request_id(request: Request) -> str:
@@ -81,10 +86,15 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
-        return error_response(request, exc.status_code, exc.code, exc.message, exc.headers)
+        return error_response(
+            request, exc.status_code, exc.code, exc.message, exc.headers, exc.extra
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        if request.scope.get("state", {}).get(BODY_TOO_LARGE_FLAG):
+            # Body parsing was aborted by BodySizeLimitMiddleware.
+            return error_response(request, 413, "payload_too_large", "Request body too large")
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
         message = exc.detail if isinstance(exc.detail, str) else "Request failed"
         headers = dict(exc.headers) if exc.headers else None
@@ -100,6 +110,10 @@ def install_error_handlers(app: FastAPI) -> None:
         return error_response(
             request, 422, "validation_error", "Invalid request", extra={"details": details}
         )
+
+    @app.exception_handler(IngestionError)
+    async def _ingestion_error(request: Request, exc: IngestionError) -> JSONResponse:
+        return error_response(request, exc.status_code, exc.code, exc.message)
 
     @app.exception_handler(PoolTimeout)
     async def _pool_timeout(request: Request, exc: PoolTimeout) -> JSONResponse:

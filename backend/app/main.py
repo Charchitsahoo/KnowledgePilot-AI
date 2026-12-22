@@ -6,13 +6,15 @@ Run locally:  uvicorn app.main:create_app --factory --reload
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, health
+from app.api.routes import auth, documents, health
+from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.config import Settings, get_settings
 from app.core.errors import RequestContextMiddleware, install_error_handlers
 from app.core.rate_limit import RateLimiter
@@ -49,7 +51,12 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
     app.state.pool = None
     app.state.auth_limiter = RateLimiter(settings.rate_limit_auth_per_minute, 60)
     app.state.api_limiter = RateLimiter(settings.rate_limit_api_per_minute, 60)
+    app.state.upload_limiter = RateLimiter(settings.rate_limit_upload_per_minute, 60)
+    app.state.ingest_slots = threading.BoundedSemaphore(settings.max_concurrent_ingestions)
 
+    # Reject oversized bodies before anything parses them (1 MiB multipart overhead allowed).
+    # Added first so CORS wraps it and browsers can read the 413.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_upload_bytes + 1024 * 1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -64,4 +71,5 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(documents.router)
     return app

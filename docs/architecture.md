@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: finalized for Phase 1. Later phases extend this document.
+Status: updated for Phase 2. Later phases extend this document.
 
 ## Overview
 
@@ -54,6 +54,10 @@ Neon Postgres (pgvector HNSW + tsvector GIN)
 | `conversations` | Chat threads | `UNIQUE(id, user_id)` |
 | `messages` | Chat turns with citations JSON | composite FK to `conversations(id, user_id)` |
 | `usage_log` | Per-user Gemini usage for quotas | index `(user_id, kind, created_at)` |
+| `document_contents` (0002) | Extracted structured blocks, for re-indexing without the original file | composite FK to `documents(id, user_id)` |
+
+Migration `0002_document_ingestion.sql` adds `documents.source_format`, `documents.text_hash`
+(unique per user: cross-format text dedup) and `documents.chunker_version`.
 
 Every user-data query filters by `user_id`; the composite foreign keys enforce ownership at the
 database level as a second line of defence.
@@ -67,12 +71,51 @@ database level as a second line of defence.
 | POST | `/api/v1/auth/register` | 1 | – (rate limited per IP) |
 | POST | `/api/v1/auth/login` | 1 | – (rate limited per IP) |
 | GET | `/api/v1/auth/me` | 1 | Bearer |
-| POST/GET/DELETE | `/api/v1/documents`, `/documents/{id}`, `/documents/{id}/reindex` | 2 | Bearer |
+| POST | `/api/v1/documents` (multipart `file`) | 2 | Bearer |
+| GET | `/api/v1/documents?limit&offset` | 2 | Bearer |
+| GET | `/api/v1/documents/{id}` | 2 | Bearer |
+| GET | `/api/v1/documents/{id}/chunks?limit&offset` | 2 | Bearer |
+| DELETE | `/api/v1/documents/{id}` | 2 | Bearer |
+| POST | `/api/v1/documents/{id}/reindex` | 2 | Bearer |
+| PUT | `/api/v1/documents/{id}/file` (new version) | 2 | Bearer |
 | POST | `/api/v1/search` | 4 | Bearer |
 | POST | `/api/v1/chat` | 4 | Bearer |
 | POST | `/api/v1/agent/run` | 5 | Bearer |
 
 Error envelope: `{"error": {"code", "message", "request_id"}}`.
+
+## Ingestion pipeline (Phase 2)
+
+```
+upload ─▶ body-size middleware ─▶ auth + per-user upload rate limit ─▶ read ≤ MAX_UPLOAD_BYTES
+       ─▶ doc-count quota + raw-hash dedup (cheap, before processing)
+       ─▶ concurrency slot (MAX_CONCURRENT_INGESTIONS, else 503)
+       ─▶ detect format (extension allowlist + magic bytes; client Content-Type ignored)
+       ─▶ parse to structured blocks (heading / paragraph / list_item / table / code, with pages)
+       ─▶ preprocess (NFKC, control chars, whitespace, de-hyphenation, running header/footer removal)
+       ─▶ metadata (title, author, created, pages, word count, outline, tables)
+       ─▶ structure-aware chunking ─▶ text-hash dedup ─▶ one transaction: document + contents + chunks
+```
+
+| Format | Parser | Structure recovered |
+|---|---|---|
+| PDF | `pypdf` (no OCR) | pages, numbered/ALL-CAPS headings, paragraphs, lists; repeated headers/footers removed |
+| DOCX | `zipfile` + `defusedxml` | heading styles (incl. localised style ids via styles.xml), lists, tables, core properties |
+| HTML | `beautifulsoup4` (`html.parser`) | h1–h6, paragraphs, lists, tables, `pre`; scripts/nav/footer dropped |
+| Markdown | built-in line parser | front matter, ATX/setext headings, fences, lists, tables |
+| TXT | built-in | paragraphs, heuristic headings, lists |
+| CSV | `csv` | rows grouped into table blocks; header repeated in each |
+
+Chunking: headings are hard boundaries; each chunk stores its heading path and page range;
+blocks are packed to `CHUNK_TARGET_TOKENS` and never exceed `CHUNK_MAX_TOKENS`; oversized blocks
+split by sentence / table row (header repeated) / code line; prose chunks overlap by up to
+`CHUNK_OVERLAP_TOKENS`; tiny trailing chunks merge into their predecessor. The chunker settings
+are recorded per document (`chunker_version`) and `POST /documents/{id}/reindex` re-chunks from
+stored blocks.
+
+Safety: parsing is pure Python with bounded inputs; DOCX XML is parsed with defusedxml (XXE /
+entity expansion rejected) after a declared-size and compression-ratio check (zip bombs); a
+cooperative deadline aborts long processing; no file is written to the server's disk by the app.
 
 ## Directory structure
 
@@ -83,7 +126,8 @@ backend/
     core/       config, security, rate_limit, errors
     db/         pool, migrate, repositories (users, …)
     schemas/    pydantic request/response models
-    ingestion/ retrieval/ generation/ agent/   (later phases)
+    ingestion/  detect, preprocess, parsers/, chunker, pipeline   [Phase 2]
+    retrieval/ generation/ agent/   (later phases)
   migrations/   NNNN_name.sql
   tests/
 frontend/       (Phase 6)

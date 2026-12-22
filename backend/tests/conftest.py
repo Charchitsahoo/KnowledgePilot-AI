@@ -34,6 +34,7 @@ def make_settings(**overrides: object) -> Settings:
         "db_connect_timeout_s": 5,
         "rate_limit_auth_per_minute": 1000,
         "rate_limit_api_per_minute": 1000,
+        "rate_limit_upload_per_minute": 1000,
     }
     base.update(overrides)
     return Settings(_env_file=None, **base)  # type: ignore[arg-type]

@@ -22,6 +22,7 @@ EXPECTED_TABLES = {
     "messages",
     "usage_log",
     "schema_migrations",
+    "document_contents",
 }
 
 
@@ -29,7 +30,7 @@ EXPECTED_TABLES = {
 
 
 def test_migrations_apply_and_are_idempotent(clean_db: str) -> None:
-    assert migrate.upgrade(clean_db) == ["0001_initial_schema.sql"]
+    assert migrate.upgrade(clean_db) == [m.name for m in migrate.discover()]
     assert migrate.upgrade(clean_db) == []
     assert migrate.pending_migrations(clean_db) == []
     with psycopg.connect(clean_db) as conn:

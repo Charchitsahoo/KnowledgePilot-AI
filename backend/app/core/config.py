@@ -2,7 +2,7 @@ import json
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -34,6 +34,34 @@ class Settings(BaseSettings):
     # Rate limiting (in-memory, per process; fixed to a single instance on free tier)
     rate_limit_auth_per_minute: int = Field(default=10, gt=0)
     rate_limit_api_per_minute: int = Field(default=120, gt=0)
+    rate_limit_upload_per_minute: int = Field(default=10, gt=0)
+
+    # Ingestion limits (synchronous, in-request processing)
+    max_upload_bytes: int = Field(default=10 * 1024 * 1024, gt=0, le=50 * 1024 * 1024)
+    max_pdf_pages: int = Field(default=300, gt=0)
+    max_extracted_chars: int = Field(default=2_000_000, gt=0)
+    max_chunks_per_document: int = Field(default=2000, gt=0)
+    max_documents_per_user: int = Field(default=200, gt=0)
+    ingest_timeout_s: float = Field(default=60.0, gt=0, le=300)
+    max_concurrent_ingestions: int = Field(default=2, gt=0, le=16)
+
+    # Chunking (token counts are estimates: ~4 characters per token)
+    chunk_target_tokens: int = Field(default=400, ge=50)
+    chunk_max_tokens: int = Field(default=700, ge=100)
+    chunk_overlap_tokens: int = Field(default=60, ge=0)
+    chunk_min_tokens: int = Field(default=40, ge=0)
+
+    @model_validator(mode="after")
+    def _chunk_sizes_consistent(self) -> "Settings":
+        if (
+            not (self.chunk_min_tokens < self.chunk_target_tokens <= self.chunk_max_tokens)
+            or self.chunk_overlap_tokens >= self.chunk_target_tokens
+        ):
+            raise ValueError(
+                "Require CHUNK_MIN_TOKENS < CHUNK_TARGET_TOKENS <= CHUNK_MAX_TOKENS "
+                "and CHUNK_OVERLAP_TOKENS < CHUNK_TARGET_TOKENS"
+            )
+        return self
 
     @field_validator("jwt_secret")
     @classmethod
