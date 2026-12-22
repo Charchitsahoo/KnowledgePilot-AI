@@ -66,6 +66,29 @@ class Settings(BaseSettings):
     embed_time_budget_s: float = Field(default=45.0, gt=0, le=300)  # per request
     max_embed_texts_per_user_per_day: int = Field(default=3000, ge=0)
 
+    # Retrieval
+    retrieval_candidates: int = Field(default=30, ge=5, le=200)  # per search method
+    rerank_top_n: int = Field(default=8, ge=1, le=50)
+    rrf_k: int = Field(default=60, ge=1)
+    semantic_weight: float = Field(default=1.0, ge=0)
+    keyword_weight: float = Field(default=1.0, ge=0)
+    mmr_lambda: float = Field(default=0.7, ge=0, le=1)
+    min_semantic_similarity: float = Field(default=0.4, ge=-1, le=1)  # evidence gate
+    hnsw_ef_search: int = Field(default=100, ge=10, le=1000)
+    max_context_tokens: int = Field(default=6000, ge=500, le=100_000)
+
+    # Generation
+    generation_model: str = Field(default="gemini-2.5-flash", pattern=r"^[a-z0-9][a-z0-9.\-]*$")
+    generation_temperature: float = Field(default=0.2, ge=0, le=2)
+    generation_max_output_tokens: int = Field(default=2048, ge=128, le=8192)
+    generation_thinking_budget: int = Field(default=0, ge=-1)  # -1: don't send thinkingConfig
+    generation_timeout_s: float = Field(default=60.0, gt=0, le=300)
+    max_question_chars: int = Field(default=2000, ge=10, le=10_000)
+    max_history_messages: int = Field(default=6, ge=0, le=20)
+    min_grounding_score: float = Field(default=0.5, ge=0, le=1)
+    rate_limit_chat_per_minute: int = Field(default=10, gt=0)
+    max_chat_requests_per_user_per_day: int = Field(default=200, ge=0)
+
     @model_validator(mode="after")
     def _chunk_sizes_consistent(self) -> "Settings":
         if (

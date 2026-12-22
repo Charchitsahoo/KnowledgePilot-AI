@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import random
@@ -196,6 +197,55 @@ class GeminiClient:
                 break
             self._sleep(backoff)
         raise last
+
+    def generate_json(
+        self,
+        *,
+        model: str,
+        system: str,
+        prompt: str,
+        schema: dict[str, Any],
+        temperature: float = 0.2,
+        max_output_tokens: int = 2048,
+        thinking_budget: int | None = 0,
+        deadline: float | None = None,
+    ) -> tuple[dict[str, Any], int]:
+        """Structured (JSON-schema) generation. Returns (parsed object, total tokens)."""
+        config: dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": max_output_tokens,
+            "responseMimeType": "application/json",
+            "responseSchema": schema,
+        }
+        if thinking_budget is not None and thinking_budget >= 0:
+            config["thinkingConfig"] = {"thinkingBudget": thinking_budget}
+        body = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": config,
+        }
+        data = self._post(f"/v1beta/models/{model}:generateContent", body, deadline)
+        if data.get("promptFeedback", {}).get("blockReason"):
+            raise GeminiResponseError("The request was blocked by the model's safety filters")
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise GeminiResponseError("No answer was generated")
+        cand = candidates[0]
+        if cand.get("finishReason") in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST"):
+            raise GeminiResponseError("The answer was blocked by the model's safety filters")
+        parts = cand.get("content", {}).get("parts") or []
+        text = "".join(
+            p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
+        )
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise GeminiResponseError("The model returned an incomplete answer") from exc
+        if not isinstance(parsed, dict):
+            raise GeminiResponseError("The model returned an unexpected answer format")
+        usage = data.get("usageMetadata", {})
+        tokens = int(usage.get("totalTokenCount", 0)) if isinstance(usage, dict) else 0
+        return parsed, tokens
 
     def embed(
         self,
