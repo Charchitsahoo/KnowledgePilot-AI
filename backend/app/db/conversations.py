@@ -77,7 +77,7 @@ def messages(
 ) -> list[DictRow]:
     return conn.execute(
         "SELECT id, role, content, citations, metadata, created_at FROM messages "
-        "WHERE conversation_id = %s AND user_id = %s ORDER BY created_at, id LIMIT %s",
+        "WHERE conversation_id = %s AND user_id = %s ORDER BY seq LIMIT %s",
         (conversation_id, user_id, limit),
     ).fetchall()
 
@@ -89,7 +89,7 @@ def recent_history(
         return []
     rows = conn.execute(
         "SELECT role, content FROM messages WHERE conversation_id = %s AND user_id = %s "
-        "AND role IN ('user', 'assistant') ORDER BY created_at DESC, id DESC LIMIT %s",
+        "AND role IN ('user', 'assistant') ORDER BY seq DESC LIMIT %s",
         (conversation_id, user_id, n),
     ).fetchall()
     return [(r["role"], r["content"]) for r in reversed(rows)]

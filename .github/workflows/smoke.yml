@@ -1,0 +1,58 @@
+name: Post-deploy smoke test
+
+# Read-only checks against the live deployment (no data is created).
+# Configure once: Settings -> Secrets and variables -> Actions -> Variables:
+#   BACKEND_URL  = https://<service>.onrender.com
+#   FRONTEND_URL = https://<project>.vercel.app
+#
+# Not triggered on push: it would register as a check on the commit, and Render's
+# "deploy after checks pass" would then wait on the very test that waits for the deploy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      expect_version:
+        description: "Backend commit SHA that must be live (optional)"
+        required: false
+      wait_seconds:
+        description: "How long to wait for the backend to serve it"
+        required: false
+        default: "900"
+  schedule:
+    - cron: "17 6 * * *" # daily, also catches expired config or a broken database
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BACKEND_URL: ${{ vars.BACKEND_URL }}
+      FRONTEND_URL: ${{ vars.FRONTEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip when not configured
+        if: env.BACKEND_URL == ''
+        run: echo "::notice::Set the BACKEND_URL (and FRONTEND_URL) repository variables to enable smoke tests."
+      - uses: actions/setup-python@v5
+        if: env.BACKEND_URL != ''
+        with:
+          python-version: "3.12"
+      - name: Smoke test
+        if: env.BACKEND_URL != ''
+        env:
+          # Passed through env, never interpolated into the script (injection-safe).
+          EXPECT_VERSION: ${{ inputs.expect_version }}
+          WAIT_SECONDS: ${{ inputs.wait_seconds || '300' }}
+        run: |
+          ARGS=(--backend "$BACKEND_URL" --wait "$WAIT_SECONDS")
+          if [ -n "$FRONTEND_URL" ]; then ARGS+=(--frontend "$FRONTEND_URL"); fi
+          # Only when given: a frontend-only commit does not redeploy the backend.
+          if [ -n "$EXPECT_VERSION" ]; then ARGS+=(--expect-version "$EXPECT_VERSION"); fi
+          python scripts/smoke_test.py "${ARGS[@]}"

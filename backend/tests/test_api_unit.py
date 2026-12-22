@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -9,10 +10,11 @@ from app.main import create_app
 from tests.conftest import make_settings
 
 
-def test_liveness(client: TestClient) -> None:
+def test_liveness(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RENDER_GIT_COMMIT", raising=False)
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    assert r.json() == {"status": "ok", "version": "dev"}
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert len(r.headers["X-Request-ID"]) == 32
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 import psycopg
 from fastapi import APIRouter, Request
@@ -13,10 +14,18 @@ router = APIRouter(tags=["health"])
 logger = logging.getLogger(__name__)
 
 
+def deployed_version() -> str:
+    """Short commit of the running build (Render sets RENDER_GIT_COMMIT), else "dev"."""
+    commit = os.environ.get("RENDER_GIT_COMMIT", "").strip()
+    return commit[:12] if commit.isalnum() else "dev"
+
+
 @router.get("/health")
 def liveness() -> dict[str, str]:
-    """Liveness: process is up. Does not touch the database (keeps Neon asleep)."""
-    return {"status": "ok"}
+    """Liveness: process is up. Does not touch the database (keeps Neon asleep).
+
+    ``version`` lets the post-deploy smoke test confirm which commit is live."""
+    return {"status": "ok", "version": deployed_version()}
 
 
 @router.get("/health/ready")

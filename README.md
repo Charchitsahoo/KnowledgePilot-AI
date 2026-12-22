@@ -53,3 +53,8 @@ The backend's `CORS_ORIGINS` must include the frontend origin (e.g. `http://loca
 
 - Security model and tests: [docs/security.md](docs/security.md)
 - RAG evaluation (golden dataset, metrics, CI gate): [docs/evaluation.md](docs/evaluation.md)
+
+## Deployment
+
+Free-tier stack: Neon + Render + Vercel + GitHub Actions. See [docs/deployment.md](docs/deployment.md)
+for setup, the release flow (deploys gated on CI), smoke tests and rollback.

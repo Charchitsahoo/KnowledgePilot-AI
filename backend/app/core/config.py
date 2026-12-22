@@ -1,4 +1,5 @@
 import json
+import re
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
 
     # HTTP
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Optional extra origins as an anchored HTTPS regex, e.g. Vercel preview deployments:
+    # ^https://knowledgepilot-[a-z0-9-]+-myteam\.vercel\.app$
+    cors_origin_regex: str | None = None
     trust_proxy: bool = False  # True behind Render/Vercel: use rightmost X-Forwarded-For
 
     # Rate limiting (in-memory, per process; fixed to a single instance on free tier)
@@ -121,6 +125,28 @@ class Settings(BaseSettings):
         if len(v.get_secret_value()) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
         return v
+
+    @field_validator("cors_origin_regex")
+    @classmethod
+    def _check_origin_regex(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        v = v.strip()
+        if not (v.startswith("^https://") and v.endswith("$")):
+            raise ValueError(
+                "CORS_ORIGIN_REGEX must be anchored: start with ^https:// and end with $"
+            )
+        if ".*" in v or ".+" in v:
+            raise ValueError("CORS_ORIGIN_REGEX must not contain unbounded wildcards (.* or .+)")
+        re.compile(v)
+        return v
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _no_wildcard_origin(cls, v: list[str]) -> list[str]:
+        if "*" in v:
+            raise ValueError("CORS_ORIGINS must list explicit origins, not *")
+        return [o.rstrip("/") for o in v]
 
     @field_validator("cors_origins", mode="before")
     @classmethod

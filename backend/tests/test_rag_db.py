@@ -221,3 +221,25 @@ def test_chat_requires_gemini(migrated_db: str) -> None:
         h = _auth(c)
         r = c.post("/api/v1/chat", headers=h, json={"question": "hi"})
         assert r.status_code == 503 and r.json()["error"]["code"] == "generation_not_configured"
+
+
+def test_messages_keep_insertion_order_within_one_transaction(migrated_db: str) -> None:
+    """Regression: rows inserted in one transaction share created_at; order must still hold."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from app.db import conversations as convo
+
+    with psycopg.connect(migrated_db, row_factory=dict_row) as conn:
+        uid = conn.execute(
+            "INSERT INTO users (email, password_hash) VALUES ('o@example.com', 'x') RETURNING id"
+        ).fetchone()["id"]  # type: ignore[index]
+        cid = convo.create(conn, uid, "order")["id"]
+        expected = []
+        for i in range(30):  # enough rows that random UUID tie-breaking would almost surely fail
+            role = "user" if i % 2 == 0 else "assistant"
+            convo.add_message(conn, uid, cid, role, f"m{i}")
+            expected.append((role, f"m{i}"))
+        conn.commit()
+        assert [(m["role"], m["content"]) for m in convo.messages(conn, uid, cid)] == expected
+        assert convo.recent_history(conn, uid, cid, 4) == expected[-4:]

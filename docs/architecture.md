@@ -1,6 +1,6 @@
 # KnowledgePilot AI — Architecture
 
-Status: updated for Phase 7. Later phases extend this document.
+Status: updated for Phase 8 (complete). Later phases extend this document.
 
 ## Overview
 
@@ -195,6 +195,12 @@ fallback and security headers.
 - Security model, threats, controls and tests: [security.md](security.md).
 - RAG evaluation dataset, metrics and CI gate: [evaluation.md](evaluation.md). Run it with `python -m app.evaluation`.
 - CI also uploads coverage and the evaluation report, and runs `pip-audit` and `npm audit`.
+
+## Deployment (Phase 8)
+
+Neon, Render (deploys only after CI checks pass, `/health` reports the live commit), Vercel
+(strict CSP, SPA routing, fails without `VITE_API_URL`), and a read-only post-deploy smoke
+test. Full runbook, rollback and migrations policy: [deployment.md](deployment.md).
 
 ## Directory structure
 
