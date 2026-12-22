@@ -89,6 +89,17 @@ class Settings(BaseSettings):
     rate_limit_chat_per_minute: int = Field(default=10, gt=0)
     max_chat_requests_per_user_per_day: int = Field(default=200, ge=0)
 
+    # Research agent (bounded: every limit below is a hard stop)
+    agent_max_steps: int = Field(default=4, ge=1, le=10)  # tool calls per run
+    agent_max_gemini_calls: int = Field(default=6, ge=1, le=20)  # planner + synthesis
+    agent_max_synthesis_rounds: int = Field(default=2, ge=1, le=3)  # with gap-filling retry
+    agent_max_evidence_chunks: int = Field(default=24, ge=4, le=100)
+    agent_timeout_s: float = Field(default=90.0, gt=0, le=300)
+    agent_use_planner: bool = True
+    agent_max_quiz_questions: int = Field(default=10, ge=1, le=25)
+    max_concurrent_agent_runs: int = Field(default=2, ge=1, le=8)
+    rate_limit_agent_per_minute: int = Field(default=5, gt=0)
+
     @model_validator(mode="after")
     def _chunk_sizes_consistent(self) -> "Settings":
         if (
