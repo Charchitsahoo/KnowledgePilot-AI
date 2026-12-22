@@ -20,7 +20,7 @@ DOC_COLUMNS = (
     "id, filename, title, source_format, content_type, file_size_bytes, status, version, "
     "chunk_count, token_count, metadata, chunker_version, embedding_model, "
     "embedding_status, embedded_chunk_count, embedding_error, "
-    "embedding_status, embedded_chunk_count, embedding_error, "
+    "storage_key, (storage_key IS NOT NULL) AS has_original, "
     "created_at, updated_at, indexed_at"
 )
 
@@ -90,14 +90,15 @@ def create_document(
     file_size: int,
     doc: ProcessedDocument,
     chunker_version: str,
+    storage_key: str | None = None,
 ) -> DictRow:
     try:
         with conn.transaction():
             row = conn.execute(
                 "INSERT INTO documents (user_id, filename, content_type, file_size_bytes, "
                 "content_hash, text_hash, source_format, status, title, metadata, "
-                "chunk_count, token_count, chunker_version, indexed_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, 'ready', %s, %s, %s, %s, %s, now()) "
+                "chunk_count, token_count, chunker_version, storage_key, indexed_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, 'ready', %s, %s, %s, %s, %s, %s, now()) "
                 f"RETURNING {DOC_COLUMNS}",  # noqa: S608 - constant column list
                 (
                     user_id,
@@ -112,6 +113,7 @@ def create_document(
                     len(doc.chunks),
                     doc.token_count,
                     chunker_version,
+                    storage_key,
                 ),
             ).fetchone()
             assert row is not None
@@ -140,6 +142,7 @@ def replace_document_content(
     file_size: int,
     doc: ProcessedDocument,
     chunker_version: str,
+    storage_key: str | None = None,
 ) -> DictRow | None:
     """Swap in a new version of a document's file: new content, chunks and version."""
     try:
@@ -150,7 +153,7 @@ def replace_document_content(
                 "metadata = %s, chunk_count = %s, token_count = %s, chunker_version = %s, "
                 "version = version + 1, status = 'ready', error_message = NULL, "
                 "embedding_model = NULL, embedding_status = 'pending', embedded_chunk_count = 0, "
-                "embedding_error = NULL, indexed_at = now() "
+                "embedding_error = NULL, storage_key = %s, indexed_at = now() "
                 f"WHERE id = %s AND user_id = %s RETURNING {DOC_COLUMNS}",  # noqa: S608
                 (
                     filename,
@@ -164,6 +167,7 @@ def replace_document_content(
                     len(doc.chunks),
                     doc.token_count,
                     chunker_version,
+                    storage_key,
                     document_id,
                     user_id,
                 ),
@@ -273,8 +277,28 @@ def list_chunks(
     ).fetchall()
 
 
-def delete_document(conn: Connection[DictRow], user_id: uuid.UUID, document_id: uuid.UUID) -> bool:
-    cur = conn.execute(
-        "DELETE FROM documents WHERE id = %s AND user_id = %s", (document_id, user_id)
+def delete_document(
+    conn: Connection[DictRow], user_id: uuid.UUID, document_id: uuid.UUID
+) -> tuple[bool, str | None]:
+    """Delete a document. Returns (deleted, storage key of its original file, if any)."""
+    row = conn.execute(
+        "DELETE FROM documents WHERE id = %s AND user_id = %s RETURNING storage_key",
+        (document_id, user_id),
+    ).fetchone()
+    return (row is not None, row["storage_key"] if row else None)
+
+
+def ocr_documents_today(conn: Connection[DictRow], user_id: uuid.UUID) -> int:
+    row = conn.execute(
+        "SELECT count(*) AS n FROM usage_log WHERE user_id = %s AND kind = 'ocr' "
+        "AND created_at >= date_trunc('day', now())",
+        (user_id,),
+    ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def log_ocr(conn: Connection[DictRow], user_id: uuid.UUID, model: str, tokens: int) -> None:
+    conn.execute(
+        "INSERT INTO usage_log (user_id, kind, model, units) VALUES (%s, 'ocr', %s, %s)",
+        (user_id, model, max(tokens, 1)),
     )
-    return cur.rowcount == 1

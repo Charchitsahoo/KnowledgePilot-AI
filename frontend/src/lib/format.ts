@@ -14,7 +14,7 @@ export function pages(start: number | null, end: number | null): string {
   return end != null && end !== start ? `pp. ${start}–${end}` : `p. ${start}`
 }
 
-export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.html', '.htm', '.md', '.markdown', '.txt', '.csv']
+export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.html', '.htm', '.md', '.markdown', '.txt', '.csv', '.png', '.jpg', '.jpeg', '.webp']
 
 export const MAX_UPLOAD_BYTES = (Number(import.meta.env.VITE_MAX_UPLOAD_MB) || 10) * 1024 * 1024
 

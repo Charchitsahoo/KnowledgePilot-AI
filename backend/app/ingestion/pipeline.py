@@ -11,9 +11,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.ingestion.chunker import ChunkingConfig, chunk_blocks
-from app.ingestion.detect import MIME_TYPES, decode_text, detect_format
+from app.ingestion.detect import MIME_TYPES, decode_text, detect_format, image_mime
 from app.ingestion.errors import EmptyDocumentError, FileTooLargeError, LimitExceededError
 from app.ingestion.models import Block, Chunk, Deadline, ExtractedDocument, SourceFormat
+from app.ingestion.ocr import OcrEngine, OcrResult, blocks_from_ocr
 from app.ingestion.parsers.docx import parse_docx
 from app.ingestion.parsers.html import parse_html
 from app.ingestion.parsers.markdown import parse_markdown
@@ -30,6 +31,7 @@ class IngestionLimits:
     max_pdf_pages: int
     max_extracted_chars: int
     timeout_s: float
+    ocr_max_pages: int = 20
 
 
 @dataclass
@@ -43,6 +45,7 @@ class ProcessedDocument:
     blocks: list[Block]
     chunks: list[Chunk]
     char_count: int
+    ocr: OcrResult | None = None  # set when text came from OCR (for usage accounting)
 
     @property
     def token_count(self) -> int:
@@ -53,23 +56,66 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _ocr_document(
+    fmt: SourceFormat,
+    mime: str,
+    data: bytes,
+    pages: int,
+    ocr: OcrEngine,
+    deadline: Deadline,
+    metadata: dict[str, Any],
+) -> tuple[ExtractedDocument, OcrResult]:
+    result = ocr(mime, data, pages)
+    deadline.restart()
+    blocks = blocks_from_ocr(result, deadline)
+    meta = {**metadata, "ocr": {"engine": "gemini", "model": result.model, "pages": pages}}
+    return ExtractedDocument(fmt, blocks, meta, page_count=pages), result
+
+
 def extract(
-    filename: str, data: bytes, limits: IngestionLimits, deadline: Deadline
-) -> ExtractedDocument:
+    filename: str,
+    data: bytes,
+    limits: IngestionLimits,
+    deadline: Deadline,
+    ocr: OcrEngine | None = None,
+) -> tuple[ExtractedDocument, OcrResult | None]:
+    """Parse a file. Scanned PDFs (most pages without a text layer) and images go to OCR."""
     if len(data) > limits.max_upload_bytes:
         raise FileTooLargeError()
     if not data:
         raise EmptyDocumentError("The file is empty")
     fmt = detect_format(filename, data)
+    if fmt == "image":
+        mime = image_mime(data) or "image/png"
+        if ocr is None:
+            raise EmptyDocumentError("Images need text recognition (OCR), which is not enabled")
+        return _ocr_document("image", mime, data, 1, ocr, deadline, {})
     if fmt == "pdf":
-        return parse_pdf(data, max_pages=limits.max_pdf_pages, deadline=deadline)
+        doc = parse_pdf(data, max_pages=limits.max_pdf_pages, deadline=deadline, allow_empty=True)
+        pages = doc.page_count or 0
+        mostly_scanned = pages > 0 and doc.scanned_pages * 2 > pages
+        if doc.blocks and not mostly_scanned:
+            return doc, None
+        if ocr is None or pages > limits.ocr_max_pages:
+            if doc.blocks:  # partial text layer: better than nothing
+                return doc, None
+            if ocr is None:
+                raise EmptyDocumentError(
+                    "No extractable text found. This looks like a scanned PDF and text "
+                    "recognition (OCR) is not enabled"
+                )
+            raise LimitExceededError(
+                f"Scanned PDF has {pages} pages; text recognition is limited to "
+                f"{limits.ocr_max_pages} pages"
+            )
+        return _ocr_document("pdf", "application/pdf", data, pages, ocr, deadline, doc.metadata)
     if fmt == "docx":
-        return parse_docx(data, deadline=deadline)
+        return parse_docx(data, deadline=deadline), None
     text = decode_text(data)
     if len(text) > limits.max_extracted_chars:
         raise LimitExceededError("The document contains too much text")
     parser = {"html": parse_html, "markdown": parse_markdown, "csv": parse_csv}.get(fmt, parse_text)
-    return parser(text, deadline=deadline)
+    return parser(text, deadline=deadline), None
 
 
 def _text_hash(blocks: list[Block]) -> str:
@@ -105,10 +151,14 @@ def build_metadata(
 
 
 def process_upload(
-    filename: str, data: bytes, limits: IngestionLimits, chunking: ChunkingConfig
+    filename: str,
+    data: bytes,
+    limits: IngestionLimits,
+    chunking: ChunkingConfig,
+    ocr: OcrEngine | None = None,
 ) -> ProcessedDocument:
     deadline = Deadline(limits.timeout_s)
-    doc = extract(filename, data, limits, deadline)
+    doc, ocr_result = extract(filename, data, limits, deadline, ocr)
     blocks = [b for b in doc.blocks if b.text.strip()]
     char_count = sum(len(b.text) for b in blocks)
     if char_count == 0:
@@ -121,7 +171,9 @@ def process_upload(
         raise EmptyDocumentError()
     return ProcessedDocument(
         format=doc.format,
-        content_type=MIME_TYPES[doc.format],
+        content_type=(image_mime(data) or "image/png")
+        if doc.format == "image"
+        else MIME_TYPES[doc.format],
         content_hash=sha256(data),
         text_hash=_text_hash(blocks),
         title=title,
@@ -129,6 +181,7 @@ def process_upload(
         blocks=blocks,
         chunks=chunks,
         char_count=char_count,
+        ocr=ocr_result,
     )
 
 

@@ -1,4 +1,5 @@
-"""PDF text extraction with pypdf (pure Python; no OCR — scanned PDFs are rejected)."""
+"""PDF text-layer extraction with pypdf (pure Python). Scanned pages are counted so the
+pipeline can route the file to OCR."""
 
 from __future__ import annotations
 
@@ -39,7 +40,12 @@ def _meta(reader: PdfReader) -> dict[str, Any]:
     return out
 
 
-def parse_pdf(data: bytes, *, max_pages: int, deadline: Deadline) -> ExtractedDocument:
+_MIN_PAGE_CHARS = 20  # fewer non-space characters than this: treat the page as scanned
+
+
+def parse_pdf(
+    data: bytes, *, max_pages: int, deadline: Deadline, allow_empty: bool = False
+) -> ExtractedDocument:
     try:
         reader = PdfReader(io.BytesIO(data), strict=False)
         if reader.is_encrypted:
@@ -67,12 +73,13 @@ def parse_pdf(data: bytes, *, max_pages: int, deadline: Deadline) -> ExtractedDo
             logger.info("pdf page extraction failed; skipping page")
             pages.append("")
 
+    scanned = sum(1 for t in pages if len("".join(t.split())) < _MIN_PAGE_CHARS)
     pages = strip_repeated_lines(pages)
     blocks = []
     for number, text in enumerate(pages, start=1):
         blocks.extend(blocks_from_plain_text(text, page=number))
-    if not blocks:
-        raise EmptyDocumentError(
-            "No extractable text found. Scanned/image-only PDFs are not supported (no OCR)."
-        )
-    return ExtractedDocument("pdf", blocks, _meta(reader), page_count=page_count)
+    if not blocks and not allow_empty:
+        raise EmptyDocumentError("No extractable text found (scanned PDF and OCR unavailable)")
+    return ExtractedDocument(
+        "pdf", blocks, _meta(reader), page_count=page_count, scanned_pages=scanned
+    )

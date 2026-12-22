@@ -73,6 +73,25 @@ class Settings(BaseSettings):
     embed_time_budget_s: float = Field(default=45.0, gt=0, le=300)  # per request
     max_embed_texts_per_user_per_day: int = Field(default=3000, ge=0)
 
+    # Original-file storage (optional). "supabase" = a *private* Supabase Storage bucket
+    # (free tier, no card). With "none", originals are parsed and discarded as before.
+    storage_backend: Literal["none", "supabase"] = "none"
+    supabase_url: str | None = None
+    supabase_service_key: SecretStr | None = None
+    storage_bucket: str = Field(default="documents", pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")
+    storage_timeout_s: float = Field(default=30.0, gt=0, le=120)
+
+    # OCR with Gemini for scanned PDFs and images (PNG/JPEG/WebP). Needs GEMINI_API_KEY.
+    ocr_enabled: bool = True
+    ocr_model: str | None = Field(
+        default=None, pattern=r"^[a-z0-9][a-z0-9.\-]*$"
+    )  # None: generation
+    ocr_max_pages: int = Field(default=20, ge=1, le=100)  # scanned PDF pages per document
+    ocr_max_bytes: int = Field(default=14 * 1024 * 1024, gt=0, le=19 * 1024 * 1024)  # inline cap
+    ocr_timeout_s: float = Field(default=120.0, gt=0, le=300)
+    ocr_max_output_tokens: int = Field(default=32768, ge=1024, le=65536)
+    max_ocr_documents_per_user_per_day: int = Field(default=20, ge=0)
+
     # Retrieval
     retrieval_candidates: int = Field(default=30, ge=5, le=200)  # per search method
     rerank_top_n: int = Field(default=8, ge=1, le=50)
@@ -119,6 +138,19 @@ class Settings(BaseSettings):
                 "Require CHUNK_MIN_TOKENS < CHUNK_TARGET_TOKENS <= CHUNK_MAX_TOKENS "
                 "and CHUNK_OVERLAP_TOKENS < CHUNK_TARGET_TOKENS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _storage_configured(self) -> "Settings":
+        if self.storage_backend == "supabase":
+            if not self.supabase_url or not self.supabase_service_key:
+                raise ValueError(
+                    "STORAGE_BACKEND=supabase requires SUPABASE_URL and SUPABASE_SERVICE_KEY"
+                )
+            if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/?", self.supabase_url):
+                raise ValueError(
+                    "SUPABASE_URL must be an https:// origin, e.g. https://x.supabase.co"
+                )
         return self
 
     @field_validator("jwt_secret")

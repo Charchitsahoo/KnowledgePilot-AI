@@ -53,11 +53,13 @@ const FRIENDLY: Record<string, string> = {
   generation_not_configured: 'AI answers are not configured on the server yet.',
   embeddings_not_configured: 'Embeddings are not configured on the server yet.',
   agent_busy: 'The research agent is busy. Please retry in a few seconds.',
+  ocr_unavailable: 'Text recognition (OCR) is temporarily unavailable. Please retry in a minute.',
+  storage_unavailable: 'File storage is temporarily unavailable. Please retry shortly.',
 }
 
-async function request<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+async function send(path: string, init: RequestInit, auth: boolean): Promise<Response> {
   const headers = new Headers(init.headers)
-  headers.set('Accept', 'application/json')
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json')
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const token = tokenStore.get()
   if (auth && token) headers.set('Authorization', `Bearer ${token}`)
@@ -69,9 +71,8 @@ async function request<T>(path: string, init: RequestInit = {}, auth = true): Pr
     throw new ApiError(0, 'network_error', 'Cannot reach the server. It may be waking up; please retry in a minute.')
   }
 
-  if (res.status === 204) return undefined as T
-  const body: unknown = await res.json().catch(() => null)
   if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null)
     const err = (body as { error?: { code?: string; message?: string; request_id?: string } } | null)?.error
     const code = err?.code ?? `http_${res.status}`
     const retry = Number(res.headers.get('Retry-After')) || undefined
@@ -81,7 +82,13 @@ async function request<T>(path: string, init: RequestInit = {}, auth = true): Pr
     }
     throw new ApiError(res.status, code, FRIENDLY[code] ?? err?.message ?? 'Something went wrong.', err?.request_id, retry)
   }
-  return body as T
+  return res
+}
+
+async function request<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+  const res = await send(path, init, auth)
+  if (res.status === 204) return undefined as T
+  return (await res.json().catch(() => null)) as T
 }
 
 const json = (data: unknown) => JSON.stringify(data)
@@ -103,6 +110,9 @@ export const api = {
   deleteDocument: (id: string) => request<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   reindexDocument: (id: string) =>
     request<DocumentItem>(`/api/v1/documents/${encodeURIComponent(id)}/reindex`, { method: 'POST' }),
+  /** The original uploaded file (sent with the auth header, so it can't be a plain link). */
+  downloadDocument: async (id: string) =>
+    (await send(`/api/v1/documents/${encodeURIComponent(id)}/file`, { headers: { Accept: '*/*' } }, true)).blob(),
   embedDocument: (id: string) =>
     request<DocumentItem>(`/api/v1/documents/${encodeURIComponent(id)}/embed`, { method: 'POST' }),
 

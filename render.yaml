@@ -65,6 +65,14 @@ services:
       # ^https://knowledgepilot-[a-z0-9-]+-yourteam\.vercel\.app$
       - key: CORS_ORIGIN_REGEX
         sync: false
+      # Original-file storage: set STORAGE_BACKEND=supabase plus the two values below
+      # (private Supabase bucket, free tier, no card). Leave unset to keep files unstored.
+      - key: STORAGE_BACKEND
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
 
       # --- Free-tier-friendly limits (adjust as needed) ---
       - key: DB_POOL_MIN_SIZE

@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 from psycopg.rows import DictRow
@@ -25,7 +26,8 @@ from app.db.pool import transaction
 from app.embeddings.service import embed_document
 from app.ingestion.chunker import ChunkingConfig
 from app.ingestion.detect import sanitize_filename
-from app.ingestion.errors import FileTooLargeError
+from app.ingestion.errors import FileTooLargeError, OcrLimitError
+from app.ingestion.ocr import GeminiOcr, OcrEngine, OcrResult
 from app.ingestion.pipeline import (
     IngestionLimits,
     ProcessedDocument,
@@ -39,11 +41,15 @@ from app.schemas.documents import (
     DocumentListResponse,
     DocumentResponse,
 )
+from app.storage import ObjectStorage, StorageError, new_storage_key
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 logger = logging.getLogger(__name__)
 
-UploadDep = Annotated[UploadFile, File(description="PDF, DOCX, HTML, Markdown, TXT or CSV")]
+UploadDep = Annotated[
+    UploadFile,
+    File(description="PDF, DOCX, HTML, Markdown, TXT, CSV, or a PNG/JPEG/WebP image (OCR)"),
+]
 
 
 def chunking_config(settings: Settings) -> ChunkingConfig:
@@ -62,7 +68,63 @@ def ingestion_limits(settings: Settings) -> IngestionLimits:
         max_pdf_pages=settings.max_pdf_pages,
         max_extracted_chars=settings.max_extracted_chars,
         timeout_s=settings.ingest_timeout_s,
+        ocr_max_pages=settings.ocr_max_pages,
     )
+
+
+def _ocr_engine(request: Request, settings: Settings, user_id: uuid.UUID) -> OcrEngine | None:
+    """The OCR engine for this request, or None if OCR is off. Over the daily OCR limit, an
+    engine that refuses is returned, so only uploads that actually need OCR are rejected."""
+    client = request.app.state.gemini
+    if not settings.ocr_enabled or client is None:
+        return None
+    with transaction(get_pool(request), settings.db_statement_timeout_ms) as conn:
+        used = repo.ocr_documents_today(conn, user_id)
+    if used >= settings.max_ocr_documents_per_user_per_day:
+
+        def refuse(mime: str, data: bytes, page_count: int) -> OcrResult:
+            raise OcrLimitError()
+
+        return refuse
+    return GeminiOcr(
+        client,
+        settings.ocr_model or settings.generation_model,
+        max_bytes=settings.ocr_max_bytes,
+        max_output_tokens=settings.ocr_max_output_tokens,
+        timeout_s=settings.ocr_timeout_s,
+    )
+
+
+def _storage(request: Request) -> ObjectStorage | None:
+    storage: ObjectStorage | None = request.app.state.storage
+    return storage
+
+
+def _store_original(
+    storage: ObjectStorage | None, user_id: uuid.UUID, data: bytes, content_type: str
+) -> str | None:
+    """Upload the original file before the database row exists, so a document never points
+    at a missing object. When storage is configured, storing is required."""
+    if storage is None:
+        return None
+    key = new_storage_key(user_id)
+    try:
+        storage.put(key, data, content_type)
+    except StorageError as exc:
+        raise AppError(
+            503, "storage_unavailable", "File storage is temporarily unavailable; retry shortly"
+        ) from exc
+    return key
+
+
+def _discard(storage: ObjectStorage | None, key: str | None) -> None:
+    """Best-effort removal of an object that is no longer referenced."""
+    if storage is None or key is None:
+        return
+    try:
+        storage.delete([key])
+    except StorageError:
+        logger.warning("could not delete stored file %s; it is orphaned", key)
 
 
 @contextmanager
@@ -123,9 +185,18 @@ def _duplicate(existing: uuid.UUID | None) -> AppError:
     )
 
 
-def _process(request: Request, settings: Settings, filename: str, data: bytes) -> ProcessedDocument:
+def _process(
+    request: Request, settings: Settings, user_id: uuid.UUID, filename: str, data: bytes
+) -> ProcessedDocument:
+    ocr = _ocr_engine(request, settings, user_id)
     with ingestion_slot(request):
-        return process_upload(filename, data, ingestion_limits(settings), chunking_config(settings))
+        processed = process_upload(
+            filename, data, ingestion_limits(settings), chunking_config(settings), ocr
+        )
+    if processed.ocr is not None:  # Gemini was used: count it even if the upload fails later
+        with transaction(get_pool(request), settings.db_statement_timeout_ms) as conn:
+            repo.log_ocr(conn, user_id, processed.ocr.model, processed.ocr.tokens)
+    return processed
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=DocumentResponse)
@@ -150,20 +221,29 @@ def upload_document(
     if existing:
         raise _duplicate(existing)
 
-    processed = _process(request, settings, filename, data)
+    processed = _process(request, settings, user["id"], filename, data)
     cfg = chunking_config(settings)
     with transaction(pool, timeout) as conn:
         existing = repo.find_duplicate(
             conn, user["id"], processed.content_hash, processed.text_hash
         )
-        if existing:
-            raise _duplicate(existing)
-        try:
-            row = repo.create_document(
-                conn, user["id"], filename, len(data), processed, cfg.version
-            )
-        except repo.DuplicateDocumentError:
-            raise _duplicate(None) from None
+    if existing:
+        raise _duplicate(existing)
+    storage = _storage(request)
+    key = _store_original(storage, user["id"], data, processed.content_type)
+    try:
+        with transaction(pool, timeout) as conn:
+            if repo.find_duplicate(conn, user["id"], processed.content_hash, processed.text_hash):
+                raise _duplicate(None)
+            try:
+                row = repo.create_document(
+                    conn, user["id"], filename, len(data), processed, cfg.version, key
+                )
+            except repo.DuplicateDocumentError:
+                raise _duplicate(None) from None
+    except BaseException:
+        _discard(storage, key)
+        raise
     return DocumentResponse.model_validate(_embed_and_refresh(request, settings, user["id"], row))
 
 
@@ -219,10 +299,48 @@ def delete_document(
     document_id: uuid.UUID, request: Request, settings: SettingsDep, user: CurrentUser
 ) -> Response:
     with transaction(get_pool(request), settings.db_statement_timeout_ms) as conn:
-        deleted = repo.delete_document(conn, user["id"], document_id)
+        deleted, key = repo.delete_document(conn, user["id"], document_id)
     if not deleted:
         raise _not_found()
+    _discard(_storage(request), key)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{document_id}/file")
+def download_document_file(
+    document_id: uuid.UUID, request: Request, settings: SettingsDep, user: CurrentUser
+) -> Response:
+    """Download the original uploaded file (owner only; streamed through the backend, so
+    no bucket URL is ever exposed)."""
+    enforce_rate_limit(request.app.state.upload_limiter, f"download:{user['id']}")
+    with transaction(get_pool(request), settings.db_statement_timeout_ms) as conn:
+        doc = repo.get_document(conn, user["id"], document_id)
+    if doc is None:
+        raise _not_found()
+    storage = _storage(request)
+    if storage is None or not doc["storage_key"]:
+        raise AppError(404, "file_not_stored", "The original file is not stored for this document")
+    try:
+        data = storage.get(doc["storage_key"])
+    except StorageError as exc:
+        raise AppError(
+            503, "storage_unavailable", "File storage is temporarily unavailable; retry shortly"
+        ) from exc
+    ascii_name = "".join(
+        c if c.isascii() and c.isprintable() and c not in '"\\' else "_" for c in doc["filename"]
+    )
+    return Response(
+        content=data,
+        media_type=doc["content_type"],
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_name}"; '
+                f"filename*=UTF-8''{quote(doc['filename'], safe='')}"
+            ),
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
+        },
+    )
 
 
 @router.post("/{document_id}/reindex", response_model=DocumentResponse)
@@ -277,27 +395,38 @@ def replace_document_file(
     if doc["content_hash"] == sha256(data):
         return DocumentResponse.model_validate(doc)  # identical file: nothing to do
 
-    processed = _process(request, settings, filename, data)
+    processed = _process(request, settings, user["id"], filename, data)
     cfg = chunking_config(settings)
-    with transaction(pool, timeout) as conn:
-        current = repo.lock_document(conn, user["id"], document_id)
-        if current is None:
-            raise _not_found()
-        if current["version"] != doc["version"]:
-            raise AppError(409, "document_changed", "Document changed during upload; retry")
-        existing = repo.find_duplicate(
-            conn, user["id"], processed.content_hash, processed.text_hash, exclude_id=document_id
-        )
-        if existing:
-            raise _duplicate(existing)
-        try:
-            row = repo.replace_document_content(
-                conn, user["id"], document_id, filename, len(data), processed, cfg.version
+    storage = _storage(request)
+    key = _store_original(storage, user["id"], data, processed.content_type)
+    try:
+        with transaction(pool, timeout) as conn:
+            current = repo.lock_document(conn, user["id"], document_id)
+            if current is None:
+                raise _not_found()
+            if current["version"] != doc["version"]:
+                raise AppError(409, "document_changed", "Document changed during upload; retry")
+            existing = repo.find_duplicate(
+                conn,
+                user["id"],
+                processed.content_hash,
+                processed.text_hash,
+                exclude_id=document_id,
             )
-        except repo.DuplicateDocumentError:
-            raise _duplicate(None) from None
-    if row is None:
-        raise _not_found()
+            if existing:
+                raise _duplicate(existing)
+            try:
+                row = repo.replace_document_content(
+                    conn, user["id"], document_id, filename, len(data), processed, cfg.version, key
+                )
+            except repo.DuplicateDocumentError:
+                raise _duplicate(None) from None
+            if row is None:
+                raise _not_found()
+    except BaseException:
+        _discard(storage, key)
+        raise
+    _discard(storage, current["storage_key"])  # the previous version's file
     return DocumentResponse.model_validate(_embed_and_refresh(request, settings, user["id"], row))
 
 

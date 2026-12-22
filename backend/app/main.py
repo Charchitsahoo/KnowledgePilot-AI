@@ -20,6 +20,7 @@ from app.core.errors import RequestContextMiddleware, install_error_handlers
 from app.core.rate_limit import RateLimiter
 from app.db.pool import create_pool
 from app.gemini.client import GeminiClient
+from app.storage import ObjectStorage, SupabaseStorage
 
 logger = logging.getLogger("app")
 
@@ -40,6 +41,8 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
                 pool.close()
             if app.state.gemini is not None:
                 app.state.gemini.close()
+            if app.state.storage is not None:
+                app.state.storage.close()
 
     is_prod = settings.env == "production"
     app = FastAPI(
@@ -73,6 +76,16 @@ def create_app(settings: Settings | None = None, *, with_db: bool = True) -> Fas
         if settings.gemini_api_key
         else None
     )
+    storage: ObjectStorage | None = None
+    if settings.storage_backend == "supabase":
+        assert settings.supabase_url and settings.supabase_service_key  # checked by Settings
+        storage = SupabaseStorage(
+            settings.supabase_url,
+            settings.supabase_service_key.get_secret_value(),
+            settings.storage_bucket,
+            timeout_s=settings.storage_timeout_s,
+        )
+    app.state.storage = storage
 
     # Reject oversized bodies before anything parses them (1 MiB multipart overhead allowed).
     # Added first so CORS wraps it and browsers can read the 413.

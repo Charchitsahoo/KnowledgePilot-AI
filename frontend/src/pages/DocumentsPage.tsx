@@ -50,11 +50,18 @@ export function DocumentsPage() {
     if (input.current) input.current.value = ''
   }
 
-  async function act(doc: DocumentItem, action: 'embed' | 'reindex' | 'delete') {
+  async function act(doc: DocumentItem, action: 'embed' | 'reindex' | 'delete' | 'download') {
     if (action === 'delete' && !window.confirm(`Delete “${doc.title || doc.filename}”? This cannot be undone.`)) return
     setBusyId(doc.id)
     try {
-      if (action === 'delete') {
+      if (action === 'download') {
+        const url = URL.createObjectURL(await api.downloadDocument(doc.id))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = doc.filename
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      } else if (action === 'delete') {
         await api.deleteDocument(doc.id)
         setDocuments((prev) => prev.filter((d) => d.id !== doc.id))
       } else {
@@ -102,6 +109,7 @@ export function DocumentsPage() {
             <p className="text-xs text-slate-500">
               {ACCEPTED_EXTENSIONS.join(', ')} · up to {formatBytes(MAX_UPLOAD_BYTES)} each
             </p>
+            <p className="text-xs text-slate-500">Scanned PDFs and images are read with OCR.</p>
           </>
         )}
         <input
@@ -141,7 +149,8 @@ export function DocumentsPage() {
                     {d.title || d.filename}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {d.source_format?.toUpperCase()} · {formatBytes(d.file_size_bytes)} · {d.chunk_count} chunks ·{' '}
+                    {d.source_format?.toUpperCase()}
+                    {d.metadata.ocr ? ' (OCR)' : ''} · {formatBytes(d.file_size_bytes)} · {d.chunk_count} chunks ·{' '}
                     {formatDate(d.created_at)}
                   </p>
                 </div>
@@ -149,6 +158,16 @@ export function DocumentsPage() {
                   {embed.text}
                 </span>
                 <div className="flex gap-1">
+                  {d.has_original && (
+                    <button
+                      className="btn-ghost px-2 py-1 text-xs"
+                      disabled={busyId === d.id}
+                      onClick={() => act(d, 'download')}
+                      aria-label={`Download ${d.filename}`}
+                    >
+                      Download
+                    </button>
+                  )}
                   {d.embedding_status !== 'complete' && (
                     <button className="btn-ghost px-2 py-1 text-xs" disabled={busyId === d.id} onClick={() => act(d, 'embed')}>
                       Embed

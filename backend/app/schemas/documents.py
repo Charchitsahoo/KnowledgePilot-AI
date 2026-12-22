@@ -24,6 +24,7 @@ class DocumentResponse(BaseModel):
     embedding_status: str
     embedded_chunk_count: int
     embedding_error: str | None
+    has_original: bool = False  # original file kept in object storage (downloadable)
     created_at: datetime
     updated_at: datetime
     indexed_at: datetime | None

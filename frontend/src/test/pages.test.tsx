@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { tokenStore } from '../api/client'
 import { App } from '../App'
 import { AuthProvider } from '../auth/AuthProvider'
@@ -86,6 +86,28 @@ describe('documents', () => {
     expect(await screen.findByText('policy.md: ready (5 chunks)')).toBeInTheDocument()
     expect(screen.getByText('again.md: already uploaded')).toBeInTheDocument()
     expect(screen.getByText('Policy')).toBeInTheDocument()
+  })
+
+  it('marks OCR documents and downloads the stored original with the token', async () => {
+    tokenStore.set('tok')
+    const scan = { ...DOC, id: 'd3', title: 'Receipt', filename: 'receipt.png', source_format: 'image', has_original: true, metadata: { ocr: { pages: 1 } } }
+    const { calls } = mockApi({
+      ...signedIn,
+      'GET /api/v1/documents': () => ({ body: { items: [scan, DOC], total: 2, limit: 100, offset: 0 } }),
+      'GET /api/v1/documents/d3/file': () => ({ body: 'png-bytes' }),
+    })
+    const createUrl = vi.fn(() => 'blob:x')
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() }))
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    renderApp('/')
+    expect(await screen.findByText(/IMAGE \(OCR\)/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Download/ })).toHaveLength(1) // only stored files
+    await userEvent.click(screen.getByRole('button', { name: 'Download receipt.png' }))
+    await waitFor(() => expect(click).toHaveBeenCalled())
+    const call = calls.find((c) => c.path === '/api/v1/documents/d3/file')!
+    expect(new Headers(call.init.headers).get('Authorization')).toBe('Bearer tok')
+    expect(createUrl).toHaveBeenCalledOnce()
+    click.mockRestore()
   })
 })
 

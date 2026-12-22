@@ -25,7 +25,27 @@ EXTENSIONS: dict[str, SourceFormat] = {
     ".markdown": "markdown",
     ".txt": "text",
     ".csv": "csv",
+    ".png": "image",
+    ".jpg": "image",
+    ".jpeg": "image",
+    ".webp": "image",
 }
+
+# Images are identified by magic number; the extension only has to be an image one.
+_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+)
+
+
+def image_mime(data: bytes) -> str | None:
+    for magic, mime in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
 
 MIME_TYPES: dict[SourceFormat, str] = {
     "pdf": "application/pdf",
@@ -34,6 +54,7 @@ MIME_TYPES: dict[SourceFormat, str] = {
     "markdown": "text/markdown",
     "text": "text/plain",
     "csv": "text/csv",
+    "image": "image/png",  # placeholder; the real type comes from image_mime()
 }
 
 _TEXT_FORMATS: frozenset[SourceFormat] = frozenset({"html", "markdown", "text", "csv"})
@@ -57,6 +78,9 @@ def detect_format(filename: str, data: bytes) -> SourceFormat:
     if fmt == "pdf":
         if b"%PDF-" not in data[:1024]:
             raise UnsupportedFileTypeError("File content does not match the .pdf extension")
+    elif fmt == "image":
+        if image_mime(data) is None:
+            raise UnsupportedFileTypeError("File content is not a PNG, JPEG or WebP image")
     elif fmt == "docx":
         if not data.startswith(b"PK\x03\x04"):
             raise UnsupportedFileTypeError("File content does not match the .docx extension")
