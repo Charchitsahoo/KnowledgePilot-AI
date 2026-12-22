@@ -210,7 +210,12 @@ def _plan(run: _Run) -> str:
                 max_tokens=512,
             )
         except GeminiError as exc:
-            logger.warning("planner failed: %s", type(exc).__name__)
+            logger.warning(
+                "planner failed: %s status=%s detail=%s",
+                type(exc).__name__,
+                exc.status_code,
+                exc.detail,
+            )
             run.warnings.append("planning stopped early (AI service error)")
             return "planner_error"
         action = str(decision.get("action") or "finish")
